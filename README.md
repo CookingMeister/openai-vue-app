@@ -13,7 +13,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 ### Chat
 
 - Streaming responses rendered incrementally as markdown, with syntax-highlighted code blocks (Prism grammars fetched on demand) and a copy button per block
-- Model registry — o3 through the GPT-6.1 family — with per-model reasoning effort remembered across sessions
+- Model registry — o3 through the GPT-6.2 family — with per-model reasoning effort remembered across sessions
 - Web search, run as a server-declared tool when you switch it on
 - Per-response stats: token counts, cached and reasoning tokens, elapsed time, tokens/sec
 - A live context estimate for the next request, broken down by history, draft, documents and RAG

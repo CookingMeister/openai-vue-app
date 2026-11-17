@@ -140,3 +140,8 @@ vite.config.ts.timestamp-*
 
 temp
 temp/*
+
+# Local agent handoff files (cross-agent instructions and working state)
+/AGENTS.md
+/CLAUDE.md
+/HANDOFF.md

@@ -1,7 +1,9 @@
 // Model registry.
 //
 // `tokenField` is the request key the Responses API expects for the output
-// cap; `contextWindow` is the total window the model advertises and is what
+// cap, and `defaultMax` is the value sent under it on every request. The client
+// also reserves `defaultMax` out of the window when budgeting history.
+// `contextWindow` is the total window the model advertises and is what
 // history budgeting measures against -- it is NOT what we actually send. See
 // historyTokenCap below.
 
@@ -19,6 +21,9 @@ export const REASONING_OPTIONS = {
     standard: ['none', 'low', 'medium', 'high'],
     extended: ['none', 'low', 'medium', 'high', 'xhigh'],
     maximum: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+    // GPT-6.2: the API rejects effort 'none'. The levels above 'none' are assumed
+    // to match the rest of the 6.x family -- the model pages do not list them.
+    maximumNoNone: ['low', 'medium', 'high', 'xhigh', 'max'],
     minimal: ['minimal', 'low', 'medium', 'high'],
     lowOnly: ['low', 'medium', 'high'],
 }
@@ -201,7 +206,7 @@ export const MODELS = {
         label: 'GPT - 6 Astra',
         order: 19,
         tokenField: 'max_output_tokens',
-        defaultMax: 64000,
+        defaultMax: 128000,
         contextWindow: 1050000,
         reasoningOptions: REASONING_OPTIONS.maximum,
         defaultReasoning: 'medium',
@@ -211,7 +216,7 @@ export const MODELS = {
         label: 'GPT - 6 Sol',
         order: 20,
         tokenField: 'max_output_tokens',
-        defaultMax: 64000,
+        defaultMax: 128000,
         contextWindow: 1050000,
         reasoningOptions: REASONING_OPTIONS.maximum,
         defaultReasoning: 'medium',
@@ -221,7 +226,7 @@ export const MODELS = {
         label: 'GPT - 6 Luna',
         order: 21,
         tokenField: 'max_output_tokens',
-        defaultMax: 64000,
+        defaultMax: 128000,
         contextWindow: 1050000,
         reasoningOptions: REASONING_OPTIONS.maximum,
         defaultReasoning: 'medium',
@@ -231,7 +236,7 @@ export const MODELS = {
         label: 'GPT - 6.1 Sol',
         order: 22,
         tokenField: 'max_output_tokens',
-        defaultMax: 64000,
+        defaultMax: 128000,
         contextWindow: 1050000,
         reasoningOptions: REASONING_OPTIONS.maximum,
         defaultReasoning: 'medium',
@@ -241,9 +246,29 @@ export const MODELS = {
         label: 'GPT - 6.1 Terra',
         order: 23,
         tokenField: 'max_output_tokens',
-        defaultMax: 64000,
+        defaultMax: 128000,
         contextWindow: 1050000,
         reasoningOptions: REASONING_OPTIONS.maximum,
+        defaultReasoning: 'medium',
+    },
+    '6.2-astra': {
+        id: 'gpt-6.2-astra',
+        label: 'GPT - 6.2 Astra',
+        order: 24,
+        tokenField: 'max_output_tokens',
+        defaultMax: 128000,
+        contextWindow: 1050000,
+        reasoningOptions: REASONING_OPTIONS.maximumNoNone,
+        defaultReasoning: 'medium',
+    },
+    '6.2-sol': {
+        id: 'gpt-6.2-sol',
+        label: 'GPT - 6.2 Sol',
+        order: 25,
+        tokenField: 'max_output_tokens',
+        defaultMax: 128000,
+        contextWindow: 1050000,
+        reasoningOptions: REASONING_OPTIONS.maximumNoNone,
         defaultReasoning: 'medium',
     },
 }
