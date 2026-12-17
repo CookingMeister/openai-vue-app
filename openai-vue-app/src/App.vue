@@ -58,6 +58,11 @@
 
             <div class="sidebar-bottom">
                 <button class="btn btn-outline-secondary sidebar-settings-btn" type="button"
+                    aria-label="Connections" v-bs-tooltip="'Connections'" :disabled="!modelsLoaded || discovering || busy"
+                    @click="showConnections = true">
+                    <i class="bi bi-plug" aria-hidden="true"></i>
+                </button>
+                <button class="btn btn-outline-secondary sidebar-settings-btn" type="button"
                     aria-label="Image Settings" v-bs-tooltip="'Image Settings'" @click="openImageSettings">
                     <i class="bi bi-image" aria-hidden="true"></i>
                 </button>
@@ -112,6 +117,8 @@
                                     <small v-if="pendingProvider !== 'openai'" class="d-block">Text chat only. Context budget is estimated.</small>
                                 </div>
                                 <div class="model-control-section">
+                                    <button type="button" class="dropdown-item small" :disabled="discovering || busy"
+                                        @click="showConnections = true"><i class="bi bi-plug me-1"></i>Connections &amp; token budgets</button>
                                     <div class="model-control-section-title">Models</div>
                                     <div class="model-options-list">
                                         <button v-for="m in choices" :key="m.key" type="button" :disabled="busy"
@@ -258,6 +265,7 @@
                                         </div>
                                         <template v-else-if="msg.streaming">
                                             <div v-if="!msg.content" class="message-content small">
+                                                <span v-if="isOllama" class="me-2" role="status">{{ status }}</span>
                                                 <output class="typing-dots" aria-label="Waiting for response">
                                                     <span class="typing-dot" aria-hidden="true"></span>
                                                     <span class="typing-dot" aria-hidden="true"></span>
@@ -608,6 +616,8 @@
             </template>
         </BaseModal>
 
+        <ConnectionSettings v-if="showConnections" @close="showConnections = false" />
+
         <BaseModal v-if="showImageSettings" id="imageSettingsModal" title="Image Settings" title-tag="h6"
             as="form" @close="showImageSettings = false" @submit="applyImageSettings">
             <div class="row gy-3 gx-3">
@@ -753,9 +763,10 @@ import {
     IMAGE_QUALITIES,
 } from '@/composables/useImageSettings.js'
 import { extractTextFromFile, isSupportedDocument, getBaseName, DOC_ACCEPT } from '@/utils/documents.js'
-import { selectHistoryForRequest, estimateTokens, estimateContextUsage } from '@/composables/useTokens.js'
+import { selectHistoryForRequest, estimateTokens, estimateContextUsage, nextHistoryRatio } from '@/composables/useTokens.js'
 import { vBsTooltip } from '@/directives/vBsTooltip.js'
 import BaseModal from '@/components/BaseModal.vue'
+import ConnectionSettings from '@/components/ConnectionSettings.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import SurfacePopover from '@/components/SurfacePopover.vue'
 
@@ -801,7 +812,7 @@ const editingImage = ref(null)
 const connectionStatus = ref('disconnected')
 
 const {
-    providers, provider, pendingProvider, choices, discovering, discoveryError, discoverModels,
+    providers, provider, pendingProvider, choices, discovering, discoveryError, discoverModels, ollamaBudget,
     registry,
     loaded: modelsLoaded,
     currentModelKey,
@@ -960,17 +971,6 @@ const renameTargetId = ref(null)
 const estimatorRatio = reactive({})
 
 const getEstimatorRatio = () => estimatorRatio[activeModel.value?.id] || 1
-
-const calibrateEstimator = (modelId, estimated, actual) => {
-    if (!modelId || !estimated || !actual) return
-
-    const next = actual / estimated
-    if (!Number.isFinite(next) || next <= 0) return
-
-    // Smooth rather than snap, so one unusual turn cannot swing the budget.
-    const prev = estimatorRatio[modelId] || 1
-    estimatorRatio[modelId] = Math.min(4, Math.max(0.25, prev * 0.7 + next * 0.3))
-}
 
 const vCodeEnhance = {
     mounted(el) { enhanceCodeBlocks(el) },
@@ -1543,7 +1543,7 @@ const persistCurrentConversation = async () => {
 async function runTurn({ prompt, botMsg }) {
     if (!modelsLoaded.value) return showToast('Wait for the model list to load.')
     connectionStatus.value = 'connecting'
-    const selection = { provider: provider.value, modelKey: currentModelKey.value }
+    const selection = { provider: provider.value, modelKey: currentModelKey.value, ollamaBudget: ollamaBudget.value }
     const sendingStatus = `Sending to ${providerLabel.value}...`
     status.value = sendingStatus
 
@@ -1592,6 +1592,14 @@ async function runTurn({ prompt, botMsg }) {
             // Only offered when there is something to search; advertising it
             // over an empty index just invites a wasted round trip.
             enableDocumentSearch: selection.provider === 'openai' && hasEnabledSources.value,
+            onProviderStatus: stage => {
+                status.value = {
+                    waiting: 'Waiting for Ollama to respond',
+                    connected: 'Ollama connected · waiting for first token',
+                    thinking: 'Ollama is thinking',
+                    streaming: 'Receiving answer from Ollama',
+                }[stage] || sendingStatus
+            },
             onToolStatus: (calls) => {
                 toolStatus.value = calls.map((c) => c.name).join(', ')
                 status.value = 'Searching documents...'
@@ -1624,13 +1632,20 @@ async function runTurn({ prompt, botMsg }) {
         botMsg.citations = turnCitations.length ? [...turnCitations] : null
         toolStatus.value = ''
 
-        calibrateEstimator(modelId, selected.tokens, result.stats.firstRoundInput)
+        // Injected documents aren't part of selected.tokens. Don't attribute
+        // their cost to ordinary messages when calibrating the history meter.
+        if (modelId && !docContext.value && !ragContext && !result.aborted) {
+            estimatorRatio[modelId] = nextHistoryRatio(estimatorRatio[modelId] || 1,
+                selected.tokens, result.stats.firstRoundInput, registry.systemPromptTokens)
+        }
 
         await persistCurrentConversation()
 
         // Fire-and-forget: the title is cosmetic and its model call should not
         // hold up the next message.
-        maybeGenerateTitle(currentConversationId.value, selection).catch((err) => console.warn('Title generation failed:', err))
+        if (!result.aborted && result.text) {
+            maybeGenerateTitle(currentConversationId.value, selection).catch((err) => console.warn('Title generation failed:', err))
+        }
 
         status.value = result.aborted ? 'Stopped' : 'Response completed'
         connectionStatus.value = 'connected'
@@ -2017,6 +2032,7 @@ async function onRemoveSource(name) {
     }
 }
 
+const showConnections = ref(false)
 const showImageSettings = ref(false)
 const imageDraft = reactive({ ...imageSettings })
 

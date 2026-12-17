@@ -19,22 +19,38 @@ let cloudModels = []
 // Tags do not advertise a configured context length. Use a planning estimate,
 // not num_ctx: changing that option can reload a large model on the host.
 const localModel = id => ({ key: id, id, label: id, contextWindow: 4096, defaultMax: 1024 })
+const budgets = reactive(new Map())
+const budgetKey = (id, model) => `chatApp.ollamaBudget:${id}:${model}`
+
+function savedBudget(id, model) {
+    const key = budgetKey(id, model)
+    if (budgets.has(key)) return budgets.get(key)
+    try {
+        const saved = JSON.parse(localStorage.getItem(key))
+        if (Number.isInteger(saved?.contextWindow) && Number.isInteger(saved?.defaultMax) &&
+            typeof saved?.setContext === 'boolean') {
+            const { contextWindow, defaultMax, setContext } = saved
+            return { contextWindow, defaultMax, setContext }
+        }
+    } catch { /* Storage may be unavailable. */ }
+}
+
+async function listModels(id, signal) {
+    if (id === 'openai') return cloudModels
+    const res = await fetch(`/api/models/${encodeURIComponent(id)}`, { signal })
+    const data = await res.json()
+    if (!res.ok) throw new Error(data.error || 'Discovery failed')
+    return data.models.map(localModel)
+}
 
 async function discoverModels(id) {
     if (discovering.value) return
     pendingProvider.value = id
     discoveryError.value = ''
     choices.value = []
-    if (id === 'openai') {
-        choices.value = cloudModels
-        return
-    }
     discovering.value = true
     try {
-        const res = await fetch(`/api/models/${encodeURIComponent(id)}`)
-        const data = await res.json()
-        if (!res.ok) throw new Error(data.error || 'Discovery failed')
-        choices.value = data.models.map(localModel)
+        choices.value = await listModels(id)
         if (!choices.value.length) discoveryError.value = 'No installed models found.'
     } catch (err) {
         discoveryError.value = err.message
@@ -93,6 +109,7 @@ export const useModels = () => {
             const data = await res.json()
 
             providers.value = data.providers || [{ id: 'openai', label: 'OpenAI' }]
+            registry.ollamaLimits = data.ollamaLimits
             cloudModels = data.models || []
             models.value = cloudModels
             registry.defaultModelKey = data.defaultModelKey
@@ -130,7 +147,12 @@ export const useModels = () => {
         return loadPromise
     }
 
-    const activeModel = computed(() => findModel(currentModelKey.value))
+    const ollamaBudget = computed(() => provider.value === 'openai' ? undefined :
+        savedBudget(provider.value, currentModelKey.value))
+    const activeModel = computed(() => {
+        const model = findModel(currentModelKey.value)
+        return ollamaBudget.value ? { ...model, ...ollamaBudget.value } : model
+    })
 
     const reasoningOptions = computed(() => activeModel.value?.reasoningOptions ?? null)
 
@@ -180,10 +202,29 @@ export const useModels = () => {
         }
     }
 
+    // Only commit a modal draft on Save. Testing a profile must not reroute chat.
+    const applyConnection = (id, key, available, budget) => {
+        if (id !== 'openai') {
+            const storageKey = budgetKey(id, key)
+            budgets.set(storageKey, budget ? { ...budget } : undefined)
+            try {
+                if (budget) localStorage.setItem(storageKey, JSON.stringify(budget))
+                else localStorage.removeItem(storageKey)
+            } catch { /* Session-only preference. */ }
+        }
+        pendingProvider.value = id
+        discoveryError.value = ''
+        choices.value = id === 'openai' ? cloudModels :
+            available.some(m => m.key === key) ? available : [localModel(key), ...available]
+        setModel(key)
+    }
+
     const reasoningLabel = (effort) => registry.reasoningLabels[effort] || effort
 
     return {
         models, providers, provider, pendingProvider, choices, discovering, discoveryError, discoverModels,
+        listModels, savedBudget, applyConnection, ollamaBudget,
+        get cloudModels() { return cloudModels },
         registry,
         loaded,
         loadError,

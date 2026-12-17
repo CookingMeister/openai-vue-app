@@ -89,7 +89,11 @@ The server defaults to `OLLAMA_LOCAL_URL=http://127.0.0.1:11434`. To enable a se
 
 Open the model menu, choose a provider to list installed models, then click a model to activate it. Refresh re-reads the list. The selection is saved in this browser; startup does not probe Ollama. Until you click a model, the previous selection is still active. The first visit defaults to OpenAI.
 
-Ollama uses `/api/tags` for discovery and `/api/chat` for streaming text and titles. The client estimates a 4,096-token context and reserves 1,024 tokens for output; these planning values do not change the server's context settings. Web search, image generation and embedding retrieval are OpenAI-only. Plain text file context works with either provider.
+**Connections** (plug icon or model menu) lets you switch profiles, type a model tag offline or explicitly test the connection to list models. Opening and saving this panel never probes Ollama. URLs are read-only in the browser: the backend accepts configured profiles, not arbitrary destinations. Ollama uses `/api/tags` for discovery and `/api/chat` for streaming text and titles.
+
+By default the app plans around a 4,096-token context with 1,024 reserved for output and leaves Ollama's own settings alone. Custom budgets are saved in this browser per profile and model. Max output sets `num_predict` for chat. Context affects history planning only unless **Request this context size from Ollama** is checked. That option sends `num_ctx` for chat and titles and may reload the model or increase memory use. Uncheck **Custom token budget** and save to reset.
+
+The backend caps custom contexts at 32,768 tokens by default. Set `OLLAMA_MAX_CONTEXT` in `server/.env` (4,096–1,048,576) and restart to change that ceiling. This does not increase the model's actual capacity or remove the app's history cap. Web search, image generation and embedding retrieval are OpenAI-only. Plain text file context works with either provider.
 
 ## Scripts
 

@@ -68,6 +68,7 @@ export const useChatStream = () => {
                 continue
             }
 
+            if (parsed.type === 'provider.status') state.onProviderStatus?.(parsed.stage)
             if (parsed.type === 'provider.error') throw new Error(parsed.error)
             if (parsed.type === 'response.output_text.delta' && parsed.delta) {
                 state.text += parsed.delta
@@ -128,6 +129,7 @@ export const useChatStream = () => {
         input,
         modelKey,
         provider = 'openai',
+        ollamaBudget,
         reasoning = null,
         useWebSearch = false,
         enableDocumentSearch = false,
@@ -139,8 +141,10 @@ export const useChatStream = () => {
         onDelta = null,
         onToolCall = null,
         onToolStatus = null,
+        onProviderStatus = null,
     }) => {
         const state = {
+            onProviderStatus,
             text: '',
             responseId: null,
             functionCalls: [],
@@ -170,6 +174,7 @@ export const useChatStream = () => {
                     input: roundInput,
                     modelKey,
                     provider,
+                    ollamaBudget,
                     reasoning,
                     useWebSearch,
                     enableDocumentSearch,
@@ -221,7 +226,11 @@ export const useChatStream = () => {
                 }
             }
 
+            controller.signal.throwIfAborted()
             if (buffer.trim()) handleChunk(buffer, state, onDelta)
+            if (provider !== 'openai' && !state.stats.completedAt) {
+                throw new Error('The chat connection closed before Ollama finished.')
+            }
 
             const calls = state.functionCalls
 

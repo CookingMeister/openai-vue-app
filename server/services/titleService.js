@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { ollamaTitle, validSelection } from './ollama.js'
+import { generationOptions, ollamaTitle, validSelection } from './ollama.js'
 
 import { TITLE_MODEL } from '../config/models.js'
 
@@ -104,8 +104,10 @@ const generateTitle = async (req, res) => {
     }
 
     if (provider !== 'openai') {
+        const options = generationOptions(req.body.ollamaBudget)
+        if (!options) return res.status(400).json({ error: 'Invalid Ollama token budget' })
         try {
-            const title = cleanGeneratedTitle(await ollamaTitle(provider, modelKey, payload.input))
+            const title = cleanGeneratedTitle(await ollamaTitle(provider, modelKey, payload.input, options))
             if (title) return res.json({ title })
         } catch { /* Cosmetic only; never fall back to a cloud provider. */ }
         return res.status(502).json({ error: 'Could not generate an Ollama title' })

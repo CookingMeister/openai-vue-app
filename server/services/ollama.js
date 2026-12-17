@@ -6,10 +6,32 @@ export function profiles() {
     ].filter(p => p.url)
 }
 
+// Keep large allocations opt-in on the host, not just in the browser.
+export function limits() {
+    const cap = Number(process.env.OLLAMA_MAX_CONTEXT)
+    return {
+        minContext: 2048,
+        maxContext: Number.isSafeInteger(cap) && cap >= 4096 && cap <= 1048576 ? cap : 32768,
+        maxOutput: 65536,
+    }
+}
+
+export function generationOptions(budget) {
+    if (budget === undefined) return {}
+    const { contextWindow, defaultMax, setContext } = budget ?? {}
+    const { minContext, maxContext, maxOutput } = limits()
+    if (!Number.isInteger(contextWindow) || contextWindow < minContext || contextWindow > maxContext ||
+        !Number.isInteger(defaultMax) || defaultMax < 1 || defaultMax > maxOutput ||
+        defaultMax >= contextWindow || typeof setContext !== 'boolean') return null
+    return setContext ? { num_ctx: contextWindow, num_predict: defaultMax } : { num_predict: defaultMax }
+}
+
 export function validSelection(provider, model) {
     return profiles().some(p => p.id === provider) && typeof model === 'string' &&
         model.length > 0 && model.length <= 256 && !/\s/.test(model)
 }
+
+class OllamaError extends Error {}
 
 async function request(provider, path, body, signal) {
     const profile = profiles().find(p => p.id === provider)
@@ -22,7 +44,7 @@ async function request(provider, path, body, signal) {
     })
     if (!response.ok) {
         await response.body?.cancel()
-        throw new Error(`Ollama returned HTTP ${response.status}`)
+        throw new OllamaError(`Ollama returned HTTP ${response.status}. Check the model tag and Ollama logs.`)
     }
     return response
 }
@@ -40,9 +62,9 @@ export async function discover(req, res) {
     }
 }
 
-export async function ollamaTitle(provider, model, messages) {
+export async function ollamaTitle(provider, model, messages, options) {
     const response = await request(provider, 'chat', {
-        model, messages, stream: false, think: false, options: { num_predict: 64 },
+        model, messages, stream: false, think: false, options: { ...options, num_predict: 64 },
     }, AbortSignal.timeout(60000))
     return (await response.json()).message?.content
 }
@@ -58,35 +80,61 @@ async function* readParts(body) {
 }
 
 // Translate Ollama NDJSON into the same events the existing Vue stream consumes.
-export async function streamOllama(res, provider, model, messages) {
+export async function streamOllama(res, provider, model, messages, options) {
     const abort = new AbortController()
     const cancel = () => abort.abort()
     res.once('close', cancel)
     const emit = event => res.write(`data: ${JSON.stringify(event)}\n\n`)
+    const started = Date.now()
+    const total = AbortSignal.timeout(900000)
+    let stalled = false
+    const idle = setTimeout(() => { stalled = true; cancel() }, 120000)
+    let stage = ''
+    const progress = next => {
+        if (stage === next) return
+        stage = next
+        console.info(`[Ollama:${provider}] ${stage} (${Date.now() - started}ms)`)
+        emit({ type: 'provider.status', stage })
+    }
     try {
-        const response = await request(provider, 'chat', {
-            model, messages, stream: true,
-        }, AbortSignal.any([abort.signal, AbortSignal.timeout(900000)]))
         res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' })
+        progress('waiting')
+        const response = await request(provider, 'chat', {
+            model, messages, stream: true, options,
+        }, AbortSignal.any([abort.signal, total]))
+        progress('connected')
+        let hasText = false
         for await (const part of readParts(response.body)) {
-            if (part.error) throw new Error('Ollama generation failed')
+            idle.refresh()
+            if (part.error) throw new OllamaError('Ollama reported a generation error. Check the server logs.')
+            if (!hasText && part.message?.thinking) progress('thinking')
             const delta = part.message?.content
-            if (delta) emit({ type: 'response.output_text.delta', delta })
+            if (delta) {
+                if (!hasText) progress('streaming')
+                hasText = true
+                emit({ type: 'response.output_text.delta', delta })
+            }
             if (part.done) {
+                if (!hasText) throw new OllamaError('Ollama finished without answer text. Check the model and output token limit.')
                 emit({ type: 'response.completed', response: {
                     model, usage: { input_tokens: part.prompt_eval_count, output_tokens: part.eval_count },
                 } })
                 return res.end()
             }
         }
-        throw new Error('Incomplete Ollama response')
-    } catch {
+        throw new OllamaError('Ollama closed the stream before generation completed.')
+    } catch (err) {
         if (res.destroyed) return
-        const error = 'Ollama generation failed. Check the connection and selected model.'
+        let error = 'Could not read the Ollama response. Check the server connection and logs.'
+        if (err instanceof OllamaError) error = err.message
+        if (total.aborted) error = 'Ollama exceeded the 15-minute generation limit.'
+        if (stalled) error = `No Ollama data for 120 seconds (stage: ${stage}). Check the server queue and logs.`
+        console.warn(`[Ollama:${provider}] ${stage}: ${error}`)
         if (!res.headersSent) return res.status(502).json({ error })
         emit({ type: 'provider.error', error })
         res.end()
     } finally {
+        clearTimeout(idle)
         res.off('close', cancel)
         cancel()
     }
