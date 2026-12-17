@@ -11,6 +11,7 @@ export function limits() {
     const cap = Number(process.env.OLLAMA_MAX_CONTEXT)
     return {
         minContext: 2048,
+        maxPlanningContext: 1048576,
         maxContext: Number.isSafeInteger(cap) && cap >= 4096 && cap <= 1048576 ? cap : 32768,
         maxOutput: 65536,
     }
@@ -19,8 +20,9 @@ export function limits() {
 export function generationOptions(budget) {
     if (budget === undefined) return {}
     const { contextWindow, defaultMax, setContext } = budget ?? {}
-    const { minContext, maxContext, maxOutput } = limits()
-    if (!Number.isInteger(contextWindow) || contextWindow < minContext || contextWindow > maxContext ||
+    const { minContext, maxContext, maxPlanningContext, maxOutput } = limits()
+    const ceiling = setContext ? maxContext : maxPlanningContext
+    if (!Number.isInteger(contextWindow) || contextWindow < minContext || contextWindow > ceiling ||
         !Number.isInteger(defaultMax) || defaultMax < 1 || defaultMax > maxOutput ||
         defaultMax >= contextWindow || typeof setContext !== 'boolean') return null
     return setContext ? { num_ctx: contextWindow, num_predict: defaultMax } : { num_predict: defaultMax }
@@ -49,14 +51,47 @@ async function request(provider, path, body, signal) {
     return response
 }
 
+const contextSize = n => Number.isSafeInteger(n) && n > 0 ? n : null
+
+// Query one model only on explicit inspection. The architecture's training
+// limit is not the context actually allocated by a running Ollama instance.
+export async function inspectModel(req, res) {
+    const { provider } = req.params
+    const model = req.body?.model
+    if (!validSelection(provider, model)) return res.status(400).json({ error: 'Invalid model or profile' })
+    try {
+        const response = await request(provider, 'show', { model }, AbortSignal.timeout(8000))
+        const { parameters, capabilities, model_info: info } = await response.json()
+        const architecture = info?.['general.architecture']
+        const configured = /^\s*num_ctx\s+(\d+)\s*$/m.exec(String(parameters || ''))
+        res.json({
+            configuredContext: contextSize(Number(configured?.[1])),
+            maxContext: contextSize(info?.[`${architecture}.context_length`]),
+            thinking: Array.isArray(capabilities) ? capabilities.includes('thinking') : null,
+        })
+    } catch {
+        res.status(502).json({ error: 'Cannot inspect this model. Check the tag and server version.' })
+    }
+}
+
 export async function discover(req, res) {
     const { provider } = req.params
     if (!profiles().some(p => p.id === provider)) return res.status(400).json({ error: 'Unknown profile' })
     try {
         const response = await request(provider, 'tags', undefined, AbortSignal.timeout(8000))
         const { models } = await response.json()
+        const names = models.map(m => m.name).filter(name => validSelection(provider, name))
+        // Older servers may not expose /ps or context_length. Keep discovery usable.
+        let running = null
+        try {
+            const ps = await request(provider, 'ps', undefined, AbortSignal.timeout(3000))
+            const data = await ps.json()
+            running = data.models.map(m => ({
+                name: m.name || m.model, contextWindow: contextSize(m.context_length),
+            })).filter(m => names.includes(m.name))
+        } catch { /* Unknown load state, not the same as no loaded models. */ }
         res.setHeader('Cache-Control', 'no-store')
-        res.json({ models: models.map(m => m.name).filter(name => validSelection(provider, name)) })
+        res.json({ models: names, running })
     } catch {
         res.status(502).json({ error: 'Cannot list models. Check the Ollama server and URL.' })
     }
@@ -80,7 +115,7 @@ async function* readParts(body) {
 }
 
 // Translate Ollama NDJSON into the same events the existing Vue stream consumes.
-export async function streamOllama(res, provider, model, messages, options) {
+export async function streamOllama(res, provider, model, messages, options, disableThinking = false) {
     const abort = new AbortController()
     const cancel = () => abort.abort()
     res.once('close', cancel)
@@ -101,23 +136,41 @@ export async function streamOllama(res, provider, model, messages, options) {
         progress('waiting')
         const response = await request(provider, 'chat', {
             model, messages, stream: true, options,
+            ...(disableThinking ? { think: false } : {}),
         }, AbortSignal.any([abort.signal, total]))
         progress('connected')
         let hasText = false
+        let sawThinking = false
         for await (const part of readParts(response.body)) {
             idle.refresh()
             if (part.error) throw new OllamaError('Ollama reported a generation error. Check the server logs.')
-            if (!hasText && part.message?.thinking) progress('thinking')
+            if (part.message?.thinking) {
+                sawThinking = true
+                if (!hasText) progress('thinking')
+            }
             const delta = part.message?.content
             if (delta) {
-                if (!hasText) progress('streaming')
-                hasText = true
+                if (!hasText && delta.trim()) {
+                    progress('streaming')
+                    hasText = true
+                }
                 emit({ type: 'response.output_text.delta', delta })
             }
             if (part.done) {
-                if (!hasText) throw new OllamaError('Ollama finished without answer text. Check the model and output token limit.')
+                if (!hasText) {
+                    const reason = ['length', 'stop', 'load', 'unload'].includes(part.done_reason) ? part.done_reason : 'unknown'
+                    const count = Number.isInteger(part.eval_count) ? part.eval_count : 'unknown'
+                    const limit = options?.num_predict ?? 'server default'
+                    const summary = sawThinking ? 'Ollama returned thinking but no answer.' : 'Ollama returned no answer text.'
+                    const hint = reason === 'length' ? ' Generation hit a length limit. Check Max output in Connections.' : ''
+                    const error = `${summary} Stop reason: ${reason}. Generated tokens: ${count}. Requested output limit: ${limit}.${hint}`
+                    console.warn(`[Ollama:${provider}] ${error}`)
+                    emit({ type: 'provider.error', error, retryWithoutThinking: !disableThinking })
+                    return res.end()
+                }
                 emit({ type: 'response.completed', response: {
-                    model, usage: { input_tokens: part.prompt_eval_count, output_tokens: part.eval_count },
+                    model, truncated: part.done_reason === 'length', outputLimit: options?.num_predict,
+                    usage: { input_tokens: part.prompt_eval_count, output_tokens: part.eval_count },
                 } })
                 return res.end()
             }

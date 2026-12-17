@@ -16,9 +16,18 @@ const choices = ref([])
 const preference = 'chatApp.providerModel'
 let cloudModels = []
 
-// Tags do not advertise a configured context length. Use a planning estimate,
-// not num_ctx: changing that option can reload a large model on the host.
-const localModel = id => ({ key: id, id, label: id, contextWindow: 4096, defaultMax: 1024 })
+// Metadata is for planning only. Never send num_ctx merely because a model
+// advertises a large context, and never persist transient load state.
+export function withDetails(model, details) {
+    const contextWindow = model.runtimeContext ?? details?.configuredContext ?? 4096
+    return { ...model, details, contextWindow, defaultMax: Math.min(1024, Math.floor(contextWindow / 2)) }
+}
+
+function localModel(id, running, details) {
+    const loaded = running?.find(m => m.name === id)
+    return withDetails({ key: id, id, label: id,
+        loaded: running ? !!loaded : null, runtimeContext: loaded?.contextWindow ?? null }, details)
+}
 const budgets = reactive(new Map())
 const budgetKey = (id, model) => `chatApp.ollamaBudget:${id}:${model}`
 
@@ -40,7 +49,10 @@ async function listModels(id, signal) {
     const res = await fetch(`/api/models/${encodeURIComponent(id)}`, { signal })
     const data = await res.json()
     if (!res.ok) throw new Error(data.error || 'Discovery failed')
-    return data.models.map(localModel)
+    return data.models.map(name => {
+        const details = id === provider.value ? models.value.find(m => m.key === name)?.details : undefined
+        return localModel(name, data.running, details)
+    })
 }
 
 async function discoverModels(id) {
@@ -50,7 +62,13 @@ async function discoverModels(id) {
     choices.value = []
     discovering.value = true
     try {
-        choices.value = await listModels(id)
+        const list = await listModels(id)
+        // A refresh updates the active meter without switching the selected tag.
+        if (id === provider.value && id !== 'openai') {
+            const current = currentModelKey.value
+            models.value = list.some(m => m.key === current) ? list : [localModel(current), ...list]
+        }
+        choices.value = list
         if (!choices.value.length) discoveryError.value = 'No installed models found.'
     } catch (err) {
         discoveryError.value = err.message

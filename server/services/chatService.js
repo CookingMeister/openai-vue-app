@@ -231,7 +231,8 @@ const streamChatCompletion = async (req, res) => {
         const options = generationOptions(req.body.ollamaBudget)
         if (!options) return res.status(400).json({ error: 'Invalid Ollama token budget. Check Connections.' })
         const history = sanitizeHistoryForOpenAI(input).filter(m => ['user', 'assistant', 'system'].includes(m.role))
-        return streamOllama(res, provider, modelKey, buildInput(history, { docContext, docName }), options)
+        const messages = buildInput(history, { docContext, docName })
+        return streamOllama(res, provider, modelKey, messages, options, req.body.disableThinking === true)
     }
 
     if (!process.env.OPENAI_API_KEY) {

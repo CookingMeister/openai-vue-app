@@ -2,12 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { getHistoryTokenBudget, nextHistoryRatio } from '../src/composables/useTokens.js'
-import { useModels } from '../src/composables/useModels.js'
+import { useModels, withDetails } from '../src/composables/useModels.js'
 import { useChatStream } from '../src/composables/useChatStream.js'
 import registry from '../../server/services/modelService.js'
 import chat from '../../server/services/chatService.js'
 import title from '../../server/services/titleService.js'
-import { discover, generationOptions } from '../../server/services/ollama.js'
+import { discover, generationOptions, inspectModel } from '../../server/services/ollama.js'
 
 // No HTTP listeners or network: route both sides of fetch in memory.
 function sink() {
@@ -46,6 +46,7 @@ test('manual discovery, streamed chat and title use one profile without OpenAI c
         }
         upstream.push(url)
         assert.equal(init.headers.Authorization, undefined)
+        if (url.endsWith('/ps')) return Response.json({ models: [{ model: selection.modelKey, context_length: 131072 }] })
         if (url.endsWith('/tags')) return Response.json({ models: [{ name: selection.modelKey }] })
         const body = JSON.parse(init.body)
         options.push(body.options)
@@ -66,11 +67,14 @@ test('manual discovery, streamed chat and title use one profile without OpenAI c
     models.setModel(selection.modelKey)
     assert.equal(models.provider.value, 'remote')
     assert.deepEqual(JSON.parse(storage.get('chatApp.providerModel')), { provider: 'remote', key: selection.modelKey })
+    assert.equal(models.activeModel.value.contextWindow, 131072)
+    assert.equal(models.activeModel.value.loaded, true)
+    assert.equal(models.ollamaBudget.value, undefined)
     const budget = { contextWindow: 8192, defaultMax: 2048, setContext: true }
-    models.applyConnection('remote', selection.modelKey, [], budget)
+    models.applyConnection('remote', selection.modelKey, models.models.value, budget)
     assert.equal(models.activeModel.value.contextWindow, 8192)
     assert.equal(models.savedBudget('local', selection.modelKey), undefined)
-    assert.equal(upstream.length, 1, 'saving should not probe the server')
+    assert.equal(upstream.length, 2, 'saving should not probe the server')
     const turn = { ...selection, ollamaBudget: models.ollamaBudget.value }
     const stages = []
     const result = await useChatStream().send({ ...turn, input, onProviderStatus: stage => stages.push(stage) })
@@ -80,14 +84,36 @@ test('manual discovery, streamed chat and title use one profile without OpenAI c
     const res = sink()
     await title.generateTitle({ body: { ...turn, question: 'Hello' } }, res)
     assert.deepEqual(options, [{ num_ctx: 8192, num_predict: 2048 }, { num_ctx: 8192, num_predict: 64 }])
-    models.applyConnection('remote', selection.modelKey, [], null)
-    assert.equal(models.activeModel.value.contextWindow, 4096)
+    models.applyConnection('remote', selection.modelKey, models.models.value, null)
+    assert.equal(models.activeModel.value.contextWindow, 131072)
     assert.equal(models.ollamaBudget.value, undefined)
     assert.deepEqual(res.data, { title: 'Greeting' })
-    assert.deepEqual(upstream, ['tags', 'chat', 'chat'].map(path => `http://example.invalid:11434/api/${path}`))
+    assert.deepEqual(upstream, ['tags', 'ps', 'chat', 'chat'].map(path => `http://example.invalid:11434/api/${path}`))
     await models.discoverModels('openai')
     models.setModel(models.registry.defaultModelKey)
     assert.equal(models.provider.value, 'openai')
+})
+
+test('discovery still lists models when runtime metadata is unavailable', async t => {
+    t.mock.method(globalThis, 'fetch', async url => url.endsWith('/tags')
+        ? Response.json({ models: [{ name: 'offline' }] }) : new Response(null, { status: 404 }))
+    const res = sink()
+    await discover({ params: { provider: 'local' } }, res)
+    assert.deepEqual(res.data, { models: ['offline'], running: null })
+})
+
+test('inspection separates runtime, configured and maximum context', async t => {
+    t.mock.method(globalThis, 'fetch', async url => {
+        assert.ok(url.endsWith('/api/show'))
+        return Response.json({ parameters: 'temperature 0.7\nnum_ctx 16384', capabilities: ['thinking'],
+            model_info: { 'general.architecture': 'sample', 'sample.context_length': 262144 } })
+    })
+    const res = sink()
+    await inspectModel({ params: { provider: 'local' }, body: { model: 'sample' } }, res)
+    assert.deepEqual(res.data, { configuredContext: 16384, maxContext: 262144, thinking: true })
+    assert.equal(withDetails({ runtimeContext: 8192 }, res.data).contextWindow, 8192)
+    assert.equal(withDetails({}, res.data).contextWindow, 16384)
+    assert.equal(withDetails({}, { maxContext: 262144 }).contextWindow, 4096)
 })
 
 test('small contexts retain history and short prompts do not inflate the estimate', () => {
@@ -102,6 +128,9 @@ test('token limits are server enforced and context changes are opt-in', () => {
     const budget = { contextWindow: 4096, defaultMax: 512, setContext: false }
     assert.deepEqual(generationOptions(undefined), {})
     assert.deepEqual(generationOptions(budget), { num_predict: 512 })
+    const large = { ...budget, contextWindow: 131072, defaultMax: 16384 }
+    assert.deepEqual(generationOptions(large), { num_predict: 16384 })
+    assert.equal(generationOptions({ ...large, setContext: true, contextWindow: 1048577 }), null)
     for (const invalid of [{ defaultMax: 0 }, { defaultMax: 4096 }, { contextWindow: 1e9 },
         { contextWindow: 3000.5 }, { setContext: 'true' }]) {
         assert.equal(generationOptions({ ...budget, ...invalid }), null)
@@ -129,6 +158,37 @@ test('a stalled Ollama request times out before receiving headers', async t => {
     t.mock.timers.tick(120001)
     await pending
     assert.match(res.text, /No Ollama data/)
+})
+
+test('thinking-only second turn reports the stop reason and retries only on request', async t => {
+    const sent = []
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+        const body = JSON.parse(init.body)
+        if (url === '/api/chat') {
+            const res = sink()
+            await chat.streamChatCompletion({ body }, res)
+            assert.doesNotMatch(res.text, /hidden thoughts/)
+            return new Response(res.text)
+        }
+        sent.push(body)
+        return body.think === false
+            ? Response.json({ message: { content: 'Answer' }, done: true, done_reason: 'length', eval_count: 1024 })
+            : Response.json({ message: { thinking: 'hidden thoughts', content: ' ' }, done: true,
+                done_reason: 'length', eval_count: 1024 })
+    })
+    const turn = { provider: 'local', modelKey: 'sample:8b',
+        input: [...input, { role: 'assistant', content: 'Hi' }, { role: 'user', content: 'Next' }],
+        ollamaBudget: { contextWindow: 8192, defaultMax: 1024, setContext: false } }
+    const stream = useChatStream()
+    await assert.rejects(stream.send(turn), { retryWithoutThinking: true, message: /thinking.*length.*1024/ })
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].think, undefined)
+    const retry = await stream.send({ ...turn, disableThinking: true })
+    assert.equal(retry.text, 'Answer')
+    assert.equal(retry.stats.truncated, true)
+    assert.equal(retry.stats.outputLimit, 1024)
+    assert.equal(sent[1].think, false)
+    assert.deepEqual(sent[1].messages, sent[0].messages)
 })
 
 test('truncated streams signal a failure instead of silently completing', async t => {

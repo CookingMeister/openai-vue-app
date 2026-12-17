@@ -69,7 +69,11 @@ export const useChatStream = () => {
             }
 
             if (parsed.type === 'provider.status') state.onProviderStatus?.(parsed.stage)
-            if (parsed.type === 'provider.error') throw new Error(parsed.error)
+            if (parsed.type === 'provider.error') {
+                const error = new Error(parsed.error)
+                error.retryWithoutThinking = parsed.retryWithoutThinking === true
+                throw error
+            }
             if (parsed.type === 'response.output_text.delta' && parsed.delta) {
                 state.text += parsed.delta
                 onDelta?.(state.text, parsed.delta)
@@ -79,6 +83,10 @@ export const useChatStream = () => {
             if (parsed.type === 'response.completed') {
                 const usage = parsed.response?.usage
                 const stats = state.stats
+                if (parsed.response?.truncated === true) {
+                    stats.truncated = true
+                    stats.outputLimit = parsed.response.outputLimit ?? null
+                }
 
                 if (usage) {
                     // The prompt estimator only ever sizes the first request,
@@ -130,6 +138,7 @@ export const useChatStream = () => {
         modelKey,
         provider = 'openai',
         ollamaBudget,
+        disableThinking,
         reasoning = null,
         useWebSearch = false,
         enableDocumentSearch = false,
@@ -175,6 +184,7 @@ export const useChatStream = () => {
                     modelKey,
                     provider,
                     ollamaBudget,
+                    disableThinking,
                     reasoning,
                     useWebSearch,
                     enableDocumentSearch,
