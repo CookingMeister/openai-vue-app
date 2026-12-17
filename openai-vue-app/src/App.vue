@@ -762,6 +762,7 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
+import { messageCopyText, writeClipboard } from '@/utils/clipboard.js'
 import { markdownToHtml, finalizeMarkdown, escapeHtml } from '@/utils/markdown.js'
 import { highlightElement } from '@/utils/prism.js'
 import { renderStreamingMarkdown, resetStreamingRender } from '@/utils/streamingMarkdown.js'
@@ -1765,10 +1766,8 @@ async function onSelectBranch(msg, delta) {
 }
 
 const copyToClipboard = async (text, label = 'Copied') => {
-    if (!text) return false
-
     try {
-        await navigator.clipboard.writeText(text)
+        await writeClipboard(text)
         showToast(label, { type: 'success', delay: 1500 })
         return true
     } catch (err) {
@@ -1782,7 +1781,7 @@ const copiedMessageId = ref(null)
 let copiedResetTimer = null
 
 const onCopyMessage = async (msg) => {
-    const ok = await copyToClipboard(msg.content, msg.role === 'user' ? 'Prompt copied' : 'Answer copied')
+    const ok = await copyToClipboard(messageCopyText(msg), msg.role === 'user' ? 'Prompt copied' : 'Answer copied')
     if (!ok) return
 
     copiedMessageId.value = msg.id
@@ -2288,11 +2287,11 @@ function enhanceCodeBlocks(el) {
         btn.type = 'button';
         btn.className = 'btn btn-sm btn-outline-secondary copy-btn';
         btn.innerHTML = copyIcon;
-        btn.addEventListener('click', () => {
-            navigator.clipboard.writeText(codeEl.textContent || '').then(() => {
+        btn.addEventListener('click', async () => {
+            if (await copyToClipboard(codeEl.textContent, 'Code copied')) {
                 btn.innerHTML = copiedIcon;
                 setTimeout(() => { btn.innerHTML = copyIcon; }, COPY_FEEDBACK_MS);
-            });
+            }
         });
 
         header.appendChild(label);
