@@ -95,14 +95,30 @@
                             </button>
 
                             <div class="dropdown-menu dropdown-menu-start shadow-sm model-control-menu">
+                                <div class="model-control-section p-2" @click.stop>
+                                    <label for="provider" class="model-control-section-title">Provider</label>
+                                    <div class="d-flex gap-1">
+                                        <select id="provider" class="form-select form-select-sm" :value="pendingProvider"
+                                            :disabled="discovering || busy" @change="discoverModels($event.target.value)">
+                                            <option v-for="p in providers" :key="p.id" :value="p.id">{{ p.label }}</option>
+                                        </select>
+                                        <button v-if="pendingProvider !== 'openai'" class="btn btn-sm btn-outline-secondary"
+                                            :disabled="discovering || busy" aria-label="Refresh Ollama models"
+                                            @click="discoverModels(pendingProvider)"><i class="bi bi-arrow-clockwise"></i></button>
+                                    </div>
+                                    <small v-if="discoveryError" role="alert" class="text-danger">{{ discoveryError }}</small>
+                                    <small v-else-if="discovering" role="status">Loading models…</small>
+                                    <small v-else-if="pendingProvider !== provider">Choose a model to switch providers.</small>
+                                    <small v-if="pendingProvider !== 'openai'" class="d-block">Text chat only. Context budget is estimated.</small>
+                                </div>
                                 <div class="model-control-section">
                                     <div class="model-control-section-title">Models</div>
                                     <div class="model-options-list">
-                                        <button v-for="m in models" :key="m.key" type="button"
-                                            :class="['model-option', m.key === currentModelKey ? 'active' : '']"
+                                        <button v-for="m in choices" :key="m.key" type="button" :disabled="busy"
+                                            :class="['model-option', pendingProvider === provider && m.key === currentModelKey ? 'active' : '']"
                                             @click="setModel(m.key)">
                                             <span class="model-option-title">{{ m.label }}</span>
-                                            <i v-if="m.key === currentModelKey"
+                                            <i v-if="pendingProvider === provider && m.key === currentModelKey"
                                                 class="bi bi-check2 model-option-check"></i>
                                         </button>
                                     </div>
@@ -397,7 +413,7 @@
                                 <ul class="dropdown-menu cursor-pointer shadow">
                                     <li>
                                         <button class="dropdown-item d-flex align-items-center justify-content-between"
-                                            type="button" :aria-pressed="String(isWebSearchMode)"
+                                            type="button" :disabled="isOllama" :aria-pressed="String(isWebSearchMode)"
                                             @click="togglePromptMode('web-search')">
                                             <span class="d-flex align-items-center">
                                                 <i class="bi bi-globe me-2"></i>
@@ -409,7 +425,7 @@
                                     <li><hr class="dropdown-divider" /></li>
                                     <li>
                                         <button class="dropdown-item d-flex align-items-center justify-content-between"
-                                            type="button" :aria-pressed="String(isImageMode)"
+                                            type="button" :disabled="isOllama" :aria-pressed="String(isImageMode)"
                                             @click="togglePromptMode('image')">
                                             <span class="d-flex align-items-center">
                                                 <i class="bi bi-image me-2"></i>
@@ -426,7 +442,7 @@
                                         </button>
                                     </li>
                                     <li>
-                                        <button class="dropdown-item" type="button" @click="embedFileInput?.click()">
+                                        <button class="dropdown-item" type="button" :disabled="isOllama" @click="embedFileInput?.click()">
                                             <i class="bi bi-file-earmark-arrow-up me-2"></i>Add files for embeddings
                                         </button>
                                     </li>
@@ -545,7 +561,7 @@
                             </div>
 
                             <button id="sendBtn"
-                                :disabled="!isStreaming && (isSending || input.trim().length < 2)"
+                                :disabled="!isStreaming && (!modelsLoaded || isSending || input.trim().length < 2)"
                                 :class="['btn', 'd-flex', 'align-items-center', 'gap-1', 'control-h-36', isStreaming ? 'btn-danger' : 'btn-primary']"
                                 v-bs-tooltip="isStreaming ? 'Stop (abort current response)' : ''"
                                 @click="onSendOrStop">
@@ -785,7 +801,7 @@ const editingImage = ref(null)
 const connectionStatus = ref('disconnected')
 
 const {
-    models,
+    providers, provider, pendingProvider, choices, discovering, discoveryError, discoverModels,
     registry,
     loaded: modelsLoaded,
     currentModelKey,
@@ -900,6 +916,12 @@ const IMAGE_PLACEHOLDER = 'Describe your image ...'
 const IMAGE_EDIT_PLACEHOLDER = 'Describe the change to this image ...'
 
 const activePromptMode = ref(null)
+const isOllama = computed(() => provider.value !== 'openai')
+const providerLabel = computed(() => providers.value.find(p => p.id === provider.value)?.label || 'Unavailable profile')
+watch(provider, () => {
+    activePromptMode.value = null
+    clearImageEdit()
+})
 
 const isImageMode = computed(() => activePromptMode.value === PROMPT_MODES.IMAGE)
 const isWebSearchMode = computed(() => activePromptMode.value === PROMPT_MODES.WEB_SEARCH)
@@ -1021,6 +1043,7 @@ const formatCompactTokens = (num) => {
 // Subtitle under the model name. Models without a reasoning parameter show
 // their context window instead, so the line is never blank.
 const modelMetaLine = computed(() => {
+    if (isOllama.value) return providerLabel.value
     if (!activeModel.value) return ''
 
     return activeReasoning.value
@@ -1353,6 +1376,7 @@ const isImagePending = (msg) => !!msg.isImage && !msg.imageUrl && !msg.html
 // Refining is an ordinary prompt: the button only says which image it applies
 // to, then the textarea is used exactly as it is for anything else.
 function beginImageEdit(imageInfo) {
+    if (isOllama.value) return showToast('Select OpenAI to edit images.')
     if (!imageInfo) return
 
     editingImage.value = imageInfo
@@ -1428,6 +1452,7 @@ async function requestImageEdit(instruction, target) {
 // caption, which for a refinement is the subject and the instruction run
 // together. That still produces a picture.
 async function retryImageMessage(botMsg, userMsg) {
+    if (isOllama.value) return showToast('Select OpenAI to retry images.')
     if (busy.value) {
         showToast('Already working. Please wait for the current request.', { type: 'warning' })
         return
@@ -1516,8 +1541,11 @@ const persistCurrentConversation = async () => {
 // the normal send path, retry, and edit-and-resend, all of which differ only in
 // how the history ahead of the turn was assembled.
 async function runTurn({ prompt, botMsg }) {
+    if (!modelsLoaded.value) return showToast('Wait for the model list to load.')
     connectionStatus.value = 'connecting'
-    status.value = 'Sending to OpenAI...'
+    const selection = { provider: provider.value, modelKey: currentModelKey.value }
+    const sendingStatus = `Sending to ${providerLabel.value}...`
+    status.value = sendingStatus
 
     // Built excluding the placeholder, so an empty assistant turn is never sent.
     const selected = selectHistoryForRequest(
@@ -1538,7 +1566,7 @@ async function runTurn({ prompt, botMsg }) {
     // that never retrieved anything.
     let turnCitations = []
 
-    if (hasEnabledSources.value) {
+    if (selection.provider === 'openai' && hasEnabledSources.value) {
         status.value = 'Searching documents...'
         const retrieved = await safeRetrieve(prompt)
         ragContext = retrieved.context
@@ -1551,11 +1579,11 @@ async function runTurn({ prompt, botMsg }) {
     }
 
     try {
-        status.value = 'Sending to OpenAI...'
+        status.value = sendingStatus
 
         const result = await streamSend({
             input: apiInput,
-            modelKey: currentModelKey.value,
+            ...selection,
             reasoning: activeReasoning.value,
             useWebSearch: isWebSearchMode.value,
             docContext: docContext.value,
@@ -1563,7 +1591,7 @@ async function runTurn({ prompt, botMsg }) {
             ragContext,
             // Only offered when there is something to search; advertising it
             // over an empty index just invites a wasted round trip.
-            enableDocumentSearch: hasEnabledSources.value,
+            enableDocumentSearch: selection.provider === 'openai' && hasEnabledSources.value,
             onToolStatus: (calls) => {
                 toolStatus.value = calls.map((c) => c.name).join(', ')
                 status.value = 'Searching documents...'
@@ -1602,7 +1630,7 @@ async function runTurn({ prompt, botMsg }) {
 
         // Fire-and-forget: the title is cosmetic and its model call should not
         // hold up the next message.
-        maybeGenerateTitle().catch((err) => console.warn('Title generation failed:', err))
+        maybeGenerateTitle(currentConversationId.value, selection).catch((err) => console.warn('Title generation failed:', err))
 
         status.value = result.aborted ? 'Stopped' : 'Response completed'
         connectionStatus.value = 'connected'
@@ -1638,7 +1666,7 @@ const appendBotPlaceholder = (parentId) =>
     )
 
 async function send() {
-    if (isStreaming.value) return
+    if (!modelsLoaded.value || isStreaming.value) return
 
     const prompt = input.value.trim()
     if (!prompt) return

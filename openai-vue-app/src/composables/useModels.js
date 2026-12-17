@@ -7,6 +7,41 @@ import { ref, computed, reactive } from 'vue'
 const REASONING_STORAGE_KEY = 'chatApp.reasoningLevels'
 
 const models = ref([])
+const providers = ref([])
+const provider = ref('openai')
+const pendingProvider = ref('openai')
+const discovering = ref(false)
+const discoveryError = ref('')
+const choices = ref([])
+const preference = 'chatApp.providerModel'
+let cloudModels = []
+
+// Tags do not advertise a configured context length. Use a planning estimate,
+// not num_ctx: changing that option can reload a large model on the host.
+const localModel = id => ({ key: id, id, label: id, contextWindow: 4096, defaultMax: 1024 })
+
+async function discoverModels(id) {
+    if (discovering.value) return
+    pendingProvider.value = id
+    discoveryError.value = ''
+    choices.value = []
+    if (id === 'openai') {
+        choices.value = cloudModels
+        return
+    }
+    discovering.value = true
+    try {
+        const res = await fetch(`/api/models/${encodeURIComponent(id)}`)
+        const data = await res.json()
+        if (!res.ok) throw new Error(data.error || 'Discovery failed')
+        choices.value = data.models.map(localModel)
+        if (!choices.value.length) discoveryError.value = 'No installed models found.'
+    } catch (err) {
+        discoveryError.value = err.message
+    } finally {
+        discovering.value = false
+    }
+}
 const registry = reactive({
     defaultModelKey: null,
     historyTokenCap: 100000,
@@ -57,7 +92,9 @@ export const useModels = () => {
 
             const data = await res.json()
 
-            models.value = data.models || []
+            providers.value = data.providers || [{ id: 'openai', label: 'OpenAI' }]
+            cloudModels = data.models || []
+            models.value = cloudModels
             registry.defaultModelKey = data.defaultModelKey
             registry.historyTokenCap = data.historyTokenCap ?? 100000
             registry.systemPromptTokens = data.systemPromptTokens ?? 0
@@ -69,6 +106,19 @@ export const useModels = () => {
                 currentModelKey.value = data.defaultModelKey
             }
 
+            // Restore the selection without probing an inference server on startup.
+            try {
+                const saved = JSON.parse(localStorage.getItem(preference))
+                if (saved?.key && saved.provider !== 'openai') {
+                    provider.value = saved.provider
+                    models.value = [localModel(saved.key)]
+                    currentModelKey.value = saved.key
+                } else if (cloudModels.some(m => m.key === saved?.key)) {
+                    currentModelKey.value = saved.key
+                }
+            } catch { /* Storage may be unavailable. */ }
+            pendingProvider.value = provider.value
+            choices.value = models.value
             loaded.value = true
             return models.value
         })().catch((err) => {
@@ -120,15 +170,20 @@ export const useModels = () => {
     }
 
     const setModel = (key) => {
-        if (models.value.some((m) => m.key === key)) {
+        if (choices.value.some((m) => m.key === key)) {
+            provider.value = pendingProvider.value
+            models.value = choices.value
             currentModelKey.value = key
+            try {
+                localStorage.setItem(preference, JSON.stringify({ provider: provider.value, key }))
+            } catch { /* Session-only selection. */ }
         }
     }
 
     const reasoningLabel = (effort) => registry.reasoningLabels[effort] || effort
 
     return {
-        models,
+        models, providers, provider, pendingProvider, choices, discovering, discoveryError, discoverModels,
         registry,
         loaded,
         loadError,

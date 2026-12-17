@@ -220,7 +220,7 @@ export const useConversations = () => {
 
     // Fire-and-forget: a failed title leaves the fallback in place and must
     // never disturb the conversation it is naming.
-    const maybeGenerateTitle = async (conversationId = currentConversationId.value) => {
+    const maybeGenerateTitle = async (conversationId = currentConversationId.value, selection = {}) => {
         if (!conversationId) return
         if (titleGenerationInFlight.has(conversationId)) return
 
@@ -239,7 +239,7 @@ export const useConversations = () => {
             const res = await fetch('/api/title', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ question: firstUser, answer: firstAssistant }),
+                body: JSON.stringify({ ...selection, question: firstUser, answer: firstAssistant }),
             })
 
             if (!res.ok) throw new Error(`HTTP ${res.status}`)

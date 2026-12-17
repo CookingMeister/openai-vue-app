@@ -68,6 +68,7 @@ export const useChatStream = () => {
                 continue
             }
 
+            if (parsed.type === 'provider.error') throw new Error(parsed.error)
             if (parsed.type === 'response.output_text.delta' && parsed.delta) {
                 state.text += parsed.delta
                 onDelta?.(state.text, parsed.delta)
@@ -126,6 +127,7 @@ export const useChatStream = () => {
     const send = async ({
         input,
         modelKey,
+        provider = 'openai',
         reasoning = null,
         useWebSearch = false,
         enableDocumentSearch = false,
@@ -167,6 +169,7 @@ export const useChatStream = () => {
                 body: JSON.stringify({
                     input: roundInput,
                     modelKey,
+                    provider,
                     reasoning,
                     useWebSearch,
                     enableDocumentSearch,

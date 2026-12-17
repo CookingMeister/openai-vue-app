@@ -53,7 +53,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 ## Requirements
 
 - A supported, security-patched Node.js release. Tested with Node.js `26.13.1` and npm `11.20.0`; keep your development and deployment runtimes up to date rather than relying only on package engine minimums.
-- An OpenAI API key
+- An OpenAI API key for cloud features, or an Ollama server for text chat and titles.
 
 ## Setup
 
@@ -82,6 +82,14 @@ npm start
 ```
 
 The API listens on `http://localhost:3000` and the app on `http://localhost:5173`, which is the one to open. Vite proxies `/api` through to the server, so there is no CORS hop in development.
+
+### Ollama (optional)
+
+The server defaults to `OLLAMA_LOCAL_URL=http://127.0.0.1:11434`. To enable a second profile, set `OLLAMA_REMOTE_URL` in `server/.env` to the trusted server's origin (for example `http://ollama.lan:11434`). Restart the backend after changes. Use Ollama's native API; a trailing `/v1` is also accepted. Leave `OPENAI_API_KEY` unset for Ollama-only use.
+
+Open the model menu, choose a provider to list installed models, then click a model to activate it. Refresh re-reads the list. The selection is saved in this browser; startup does not probe Ollama. Until you click a model, the previous selection is still active. The first visit defaults to OpenAI.
+
+Ollama uses `/api/tags` for discovery and `/api/chat` for streaming text and titles. The client estimates a 4,096-token context and reserves 1,024 tokens for output; these planning values do not change the server's context settings. Web search, image generation and embedding retrieval are OpenAI-only. Plain text file context works with either provider.
 
 ## Scripts
 
@@ -160,7 +168,7 @@ RAG defaults (chunk size, overlap, top-k, similarity floor, token budget) are in
 
 Conversations, generated images and document embeddings all live in your browser's IndexedDB (`PLBChatDB` and `embeddingsDB`) — there is no database on the server and no user accounts. The server holds the API key, forwards requests, and stores nothing.
 
-What does leave the machine: your messages, the text of any document you attach or embed, and image prompts — all to OpenAI, as the API requires. Clearing site data deletes the local history irreversibly.
+Chat history, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Image and embedding requests go to OpenAI. Clearing site data deletes the local history irreversibly.
 
 ## Notes and limits
 
