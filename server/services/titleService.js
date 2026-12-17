@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { ollamaTitle, validSelection } from './ollama.js'
 
 import { TITLE_MODEL } from '../config/models.js'
 
@@ -66,7 +67,11 @@ const generateTitle = async (req, res) => {
         return
     }
 
-    if (!process.env.OPENAI_API_KEY) {
+    const { provider = 'openai', modelKey } = req.body
+    if (provider !== 'openai' && !validSelection(provider, modelKey)) {
+        return res.status(400).json({ error: 'Invalid Ollama selection' })
+    }
+    if (provider === 'openai' && !process.env.OPENAI_API_KEY) {
         res.status(500).json({ error: 'OPENAI_API_KEY is not configured' })
         return
     }
@@ -96,6 +101,14 @@ const generateTitle = async (req, res) => {
                 content: `Question: ${shortQuestion}\nAnswer: ${shortAnswer}`,
             },
         ],
+    }
+
+    if (provider !== 'openai') {
+        try {
+            const title = cleanGeneratedTitle(await ollamaTitle(provider, modelKey, payload.input))
+            if (title) return res.json({ title })
+        } catch { /* Cosmetic only; never fall back to a cloud provider. */ }
+        return res.status(502).json({ error: 'Could not generate an Ollama title' })
     }
 
     const response = await axios.post(RESPONSES_URL, payload, {
