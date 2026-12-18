@@ -2,12 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { getHistoryTokenBudget, nextHistoryRatio } from '../src/composables/useTokens.js'
-import { thinkingValues, useModels, withDetails } from '../src/composables/useModels.js'
+import { thinkingValues, useModels, withDetails, withRunning } from '../src/composables/useModels.js'
 import { useChatStream } from '../src/composables/useChatStream.js'
 import registry from '../../server/services/modelService.js'
 import chat from '../../server/services/chatService.js'
 import title from '../../server/services/titleService.js'
-import { discover, generationOptions, inspectModel } from '../../server/services/ollama.js'
+import { discover, generationOptions, inspectModel, readRunning } from '../../server/services/ollama.js'
 
 // No HTTP listeners or network: route both sides of fetch in memory.
 function sink() {
@@ -156,6 +156,27 @@ test('only valid thinking settings reach Ollama, and none means the model defaul
     assert.equal(sent.length, 4)
 })
 
+test('load state follows the server and an unloaded model keeps its context', async t => {
+    t.mock.method(globalThis, 'fetch', async () => Response.json({ models: [{ name: 'a:latest', context_length: 65536 }] }))
+    const res = sink()
+    await readRunning({ params: { provider: 'local' } }, res)
+    assert.deepEqual(res.data.running, [{ name: 'a:latest', contextWindow: 65536 }])
+    const loaded = withRunning({ key: 'a', details: null }, 'local', res.data.running)
+    assert.equal(loaded.loaded, true)
+    assert.equal(loaded.contextWindow, 65536)
+    const idle = withRunning(loaded, 'local', [])
+    assert.equal(idle.loaded, false)
+    assert.equal(idle.contextWindow, 65536)
+    // A failed check leaves what was known.
+    assert.equal(withRunning(loaded, 'local', null).loaded, true)
+    assert.equal(withRunning({ key: 'b' }, 'local', null).loaded, null)
+    // The same tag on another server is another model.
+    assert.equal(withRunning({ key: 'a' }, 'remote', []).contextWindow, 4096)
+    const unknown = sink()
+    await readRunning({ params: { provider: 'nope' } }, unknown)
+    assert.equal(unknown.code, 400)
+})
+
 test('small contexts retain history and short prompts do not inflate the estimate', () => {
     const budget = getHistoryTokenBudget({ contextWindow: 4096, reservedOutput: 1024, systemPromptTokens: 900 })
     assert.ok(budget > 1000)
@@ -177,9 +198,9 @@ test('token limits are server enforced and context changes are opt-in', () => {
     }
 })
 
-test('unknown profiles and unsupported tools never fall back to OpenAI', async t => {
+test('unknown profiles and continued OpenAI responses never fall back to OpenAI', async t => {
     const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected request') })
-    for (const extra of [{ provider: 'invalid' }, { useWebSearch: true }, { enableDocumentSearch: true }]) {
+    for (const extra of [{ provider: 'invalid' }, { previousResponseId: 'resp_1' }]) {
         const res = sink()
         await chat.streamChatCompletion({ body: { input, ...selection, ...extra } }, res)
         assert.equal(res.code, 400)

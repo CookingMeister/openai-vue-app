@@ -6,7 +6,7 @@
 
 const EMBED_DB_NAME = 'embeddingsDB'
 const EMBED_STORE_NAME = 'vectors'
-const EMBED_DB_VERSION = 2
+const EMBED_DB_VERSION = 3
 
 let dbPromise = null
 
@@ -28,6 +28,11 @@ export const openEmbeddingDB = () => {
 
             if (!store.indexNames.contains('bySource')) {
                 store.createIndex('bySource', 'metadata.source', { unique: false })
+            }
+
+            // Chunks saved before the model was recorded are simply not in it.
+            if (!store.indexNames.contains('byModel')) {
+                store.createIndex('byModel', ['metadata.model', 'metadata.source'], { unique: false })
             }
         }
 
@@ -142,19 +147,18 @@ export const getAllEmbeddings = async (filter = {}) => {
     return result || []
 }
 
-// Just the source names, without dragging every vector into memory to find
+// Distinct values of an index, without dragging every vector into memory to find
 // them.
-export const getEmbeddedSources = async () => {
+const readIndexNames = async (indexName, range, toName) => {
     const { tx, store } = await openStore('readonly')
     const done = waitForTransaction(tx, 'Failed to read embedding sources')
 
-    const index = store.index('bySource')
     const names = new Set()
 
     await new Promise((resolve, reject) => {
         // openKeyCursor reads index keys only -- no record bodies, so this does
         // not deserialize a single embedding.
-        const request = index.openKeyCursor()
+        const request = store.index(indexName).openKeyCursor(range)
 
         request.onsuccess = () => {
             const cursor = request.result
@@ -164,7 +168,7 @@ export const getEmbeddedSources = async () => {
                 return
             }
 
-            names.add(String(cursor.key))
+            names.add(String(toName(cursor.key)))
             cursor.continue()
         }
 
@@ -174,6 +178,13 @@ export const getEmbeddedSources = async () => {
     await done
     return [...names].sort()
 }
+
+export const getEmbeddedSources = () => readIndexNames('bySource', null, (key) => key)
+
+// The sources whose vectors came from this model. An array sorts after every
+// string, so the upper bound covers any file name.
+export const getSourcesEmbeddedBy = (model) =>
+    readIndexNames('byModel', IDBKeyRange.bound([model], [model, []]), ([, source]) => source)
 
 export const deleteEmbeddingsForSource = async (sourceName) => {
     if (!sourceName) return 0

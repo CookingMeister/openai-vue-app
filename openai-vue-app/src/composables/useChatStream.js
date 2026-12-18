@@ -10,10 +10,11 @@ const isAbortLike = (err) =>
 // Failures that arrive inside a stream that began with a 200: provider.error is
 // our own proxy's, the rest are OpenAI's. Running out of output tokens is not
 // among them -- that leaves a usable answer, flagged as truncated.
-const throwIfFailed = (event) => {
+const throwIfFailed = (event, state) => {
     if (event.type === 'provider.error') {
         const error = new Error(event.error)
         error.retryWithoutThinking = event.retryWithoutThinking === true
+        error.stats = state.stats.rounds ? state.stats : null
         throw error
     }
 
@@ -42,9 +43,59 @@ export const createEmptyStats = () => ({
     genMs: 0,
     model: '',
     firstRoundInput: 0,
+    firstTextMs: 0,
+    timing: null,
     startTime: 0,
     completedAt: 0,
 })
+
+const sum = (a, b) => (a == null || b == null ? null : a + b)
+
+// Totals over a tool loop. A figure missing from any round leaves the total
+// unknown, except loading, which normally happens only once.
+const addTimings = (total, round) => {
+    if (!total || !round) return round ?? total
+
+    return {
+        loadMs: (total.loadMs ?? 0) + (round.loadMs ?? 0),
+        promptMs: sum(total.promptMs, round.promptMs),
+        promptTokens: sum(total.promptTokens, round.promptTokens),
+        outputMs: sum(total.outputMs, round.outputMs),
+    }
+}
+
+// Adds one round's usage to the running totals. A tool loop bills every round
+// separately, so these add up rather than overwrite.
+const recordRound = (response, state) => {
+    const usage = response?.usage
+    const stats = state.stats
+
+    if (usage) {
+        // The prompt estimator only ever sizes the first request, so keep that
+        // round's input separate for calibration.
+        if (!stats.rounds) stats.firstRoundInput = usage.input_tokens ?? 0
+
+        stats.inputTokens += usage.input_tokens ?? 0
+        stats.outputTokens += usage.output_tokens ?? 0
+        stats.cachedTokens += usage.input_tokens_details?.cached_tokens ?? 0
+        stats.reasoningTokens += usage.output_tokens_details?.reasoning_tokens ?? 0
+        stats.rounds += 1
+    }
+
+    // Model time for this round. Not measured from the first token: reasoning
+    // tokens are billed as output but are produced before any delta arrives, so
+    // skipping that window would divide reasoning-inclusive output by
+    // non-reasoning time.
+    if (state.roundStartedAt) {
+        stats.genMs += Date.now() - state.roundStartedAt
+        state.roundStartedAt = Date.now()
+    }
+
+    // Ollama's own measurements.
+    stats.timing = addTimings(stats.timing, response?.timing ?? null)
+    stats.model = response?.model ?? stats.model
+    stats.completedAt = Date.now()
+}
 
 export const useChatStream = () => {
     const isStreaming = ref(false)
@@ -99,16 +150,23 @@ export const useChatStream = () => {
                 continue
             }
 
-            throwIfFailed(parsed)
+            // A failure can still carry what the attempt used.
+            if (parsed.type === 'provider.error' && parsed.response) {
+                recordRound(parsed.response, state)
+            }
+
+            throwIfFailed(parsed, state)
 
             if (parsed.type === 'response.output_text.delta' && parsed.delta) {
                 state.text += parsed.delta
+                if (!state.stats.firstTextMs && state.text.trim()) {
+                    state.stats.firstTextMs = Date.now() - state.stats.startTime
+                }
                 onDelta?.(state.text, parsed.delta)
                 continue
             }
 
             if (parsed.type === 'response.completed' || parsed.type === 'response.incomplete') {
-                const usage = parsed.response?.usage
                 const stats = state.stats
 
                 state.completed = true
@@ -119,33 +177,9 @@ export const useChatStream = () => {
                         parsed.response.outputLimit ?? parsed.response.max_output_tokens ?? null
                 }
 
-                if (usage) {
-                    // The prompt estimator only ever sizes the first request,
-                    // so keep that round's input separate for calibration.
-                    if (!stats.rounds) {
-                        stats.firstRoundInput = usage.input_tokens ?? 0
-                    }
-
-                    stats.inputTokens += usage.input_tokens ?? 0
-                    stats.outputTokens += usage.output_tokens ?? 0
-                    stats.cachedTokens += usage.input_tokens_details?.cached_tokens ?? 0
-                    stats.reasoningTokens += usage.output_tokens_details?.reasoning_tokens ?? 0
-                    stats.rounds += 1
-                }
-
-                // Model time for this round. Not measured from the first token:
-                // reasoning tokens are billed as output but are produced before
-                // any delta arrives, so skipping that window would divide
-                // reasoning-inclusive output by non-reasoning time.
-                if (state.roundStartedAt) {
-                    stats.genMs += Date.now() - state.roundStartedAt
-                    state.roundStartedAt = Date.now()
-                }
-
-                stats.model = parsed.response?.model ?? stats.model
-                stats.completedAt = Date.now()
-
+                recordRound(parsed.response, state)
                 state.responseId = parsed.response?.id || null
+                state.toolMessage = parsed.response?.toolMessage || null
 
                 // A tool round ends with the calls the model wants run. They
                 // are executed by the caller (the document index lives in this
@@ -179,11 +213,11 @@ export const useChatStream = () => {
         docContext = '',
         docName = '',
         ragContext = '',
+        documentSources = [],
         conversationId = null,
         metadata = null,
         onDelta = null,
         onToolCall = null,
-        onToolStatus = null,
         onProviderStatus = null,
     }) => {
         const state = {
@@ -192,6 +226,7 @@ export const useChatStream = () => {
             completed: false,
             onProviderStatus,
             functionCalls: [],
+            toolMessage: null,
             roundStartedAt: Date.now(),
             stats: createEmptyStats(),
         }
@@ -201,16 +236,23 @@ export const useChatStream = () => {
         controller = new AbortController()
         isStreaming.value = true
 
-        // Each round after the first continues the previous response, so it
-        // carries only the tool output rather than the whole conversation.
+        // OpenAI keeps the conversation: each round after the first continues the
+        // previous response and carries only the tool output. Ollama keeps
+        // nothing, so there the whole request is repeated with `toolMessages`,
+        // every tool round so far, added to it.
         let roundInput = input
         let previousResponseId = null
+        const toolMessages = []
         let toolRounds = 0
 
         try {
             for (;;) {
                 state.functionCalls = []
                 state.completed = false
+
+                // Out of rounds: without its tools the model has to answer from
+                // what it has already found.
+                const outOfRounds = toolMessages.length > 0 && toolRounds >= MAX_TOOL_ROUNDS
 
                 const res = await fetch('/api/chat', {
                     method: 'POST',
@@ -222,13 +264,15 @@ export const useChatStream = () => {
                         ollamaBudget,
                         think,
                         reasoning,
-                        useWebSearch,
-                        enableDocumentSearch,
+                        useWebSearch: useWebSearch && !outOfRounds,
+                        enableDocumentSearch: enableDocumentSearch && !outOfRounds,
+                        toolMessages: toolMessages.length ? toolMessages : undefined,
                         // Only on the first round: a continuation carries just the
                         // tool output, and the model already holds the context.
                         docContext: previousResponseId ? '' : docContext,
                         docName: previousResponseId ? '' : docName,
                         ragContext: previousResponseId ? '' : ragContext,
+                        documentSources: previousResponseId ? [] : documentSources,
                         conversationId,
                         metadata,
                         previousResponseId,
@@ -295,7 +339,6 @@ export const useChatStream = () => {
                 }
 
                 toolRounds += 1
-                onToolStatus?.(calls)
 
                 // Every call is answered, including ones that throw: a
                 // function_call without its output is a malformed round and the
@@ -307,7 +350,7 @@ export const useChatStream = () => {
 
                     try {
                         const args = call.arguments ? JSON.parse(call.arguments) : {}
-                        output = await onToolCall(call.name, args)
+                        output = await onToolCall(call.name, args, controller.signal)
                     } catch (err) {
                         output = { ok: false, error: err.message || 'Tool call failed' }
                     }
@@ -319,8 +362,23 @@ export const useChatStream = () => {
                     })
                 }
 
-                previousResponseId = state.responseId
-                roundInput = outputs
+                if (state.toolMessage) {
+                    toolMessages.push(
+                        state.toolMessage,
+                        ...outputs.map(({ call_id: id, output }, i) => ({
+                            role: 'tool',
+                            tool_name: calls[i].name,
+                            tool_call_id: id,
+                            content: output,
+                        })),
+                    )
+                } else {
+                    previousResponseId = state.responseId
+                    roundInput = outputs
+                }
+
+                // Text before a call ("Let me check...") is its own paragraph.
+                if (state.text.trim()) state.text = `${state.text.trimEnd()}\n\n`
                 state.roundStartedAt = Date.now()
             }
         } catch (err) {

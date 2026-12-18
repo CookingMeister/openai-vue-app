@@ -23,8 +23,20 @@
 
     /* Text Colors */
     --text-primary: #f9fafb;
-    --text-secondary: #9ca3af;
-    --text-muted: #6b7280;
+    --text-secondary: #bcc2cc;
+    --text-muted: #9ca3af;
+    /* Lighter than muted: the message box behind it is lighter too. */
+    --text-placeholder: #a8b0bd;
+    /* Bootstrap's red, light enough to read as text on these backgrounds. */
+    --text-danger: #f07580;
+    /* Pop-up text, as light as the red. */
+    --text-success: #62c08f;
+    --text-warning: #e3b452;
+    --text-info: #7fabf5;
+    --border-danger: rgba(240, 117, 128, 0.55);
+    /* The same red for Bootstrap's own classes, such as .text-danger. */
+    --bs-danger: var(--text-danger);
+    --bs-danger-rgb: 240, 117, 128;
 
     /* Highlight, shape, sizing, stacking and spacing tokens. */
     --bg-highlight: rgba(99, 102, 241, 0.35);
@@ -80,4 +92,45 @@ html {
 
 ::-webkit-scrollbar-thumb:hover {
     background: var(--text-muted);
+}
+
+/* Bootstrap's own grey is too dark to read on these backgrounds. */
+.btn-outline-secondary {
+    --bs-btn-color: var(--text-secondary);
+    --bs-btn-border-color: var(--border-color);
+    --bs-btn-disabled-color: var(--text-muted);
+    --bs-btn-disabled-border-color: var(--border-color);
+}
+
+/* Outlined: a solid red button is the loudest thing on a dark page. */
+.btn-danger {
+    --bs-btn-color: var(--text-danger);
+    --bs-btn-bg: var(--bg-secondary);
+    --bs-btn-border-color: var(--border-danger);
+    --bs-btn-hover-color: var(--text-danger);
+    --bs-btn-hover-bg: var(--bg-primary);
+    --bs-btn-hover-border-color: var(--text-danger);
+    --bs-btn-active-color: var(--text-danger);
+    --bs-btn-active-bg: var(--bg-primary);
+    --bs-btn-active-border-color: var(--text-danger);
+    --bs-btn-focus-shadow-rgb: var(--bs-danger-rgb);
+}
+
+/* Bootstrap draws this as a pale pink box. */
+.alert-danger {
+    --bs-alert-color: var(--text-danger);
+    --bs-alert-bg: var(--bg-primary);
+    --bs-alert-border-color: var(--border-danger);
+}
+
+/* Bootstrap fills an empty tick box with white, which stands out more here than
+   a ticked one. */
+.form-check-input:not(:checked) {
+    background-color: var(--bg-primary);
+    border-color: var(--text-muted);
+}
+
+/* Dark up and down arrows, where the browser would draw them on white. */
+input[type='number'] {
+    color-scheme: dark;
 }

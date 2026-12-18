@@ -84,11 +84,7 @@
                             <button type="button" class="btn model-control-btn" data-bs-toggle="dropdown"
                                 data-bs-auto-close="true" aria-expanded="false" :disabled="busy">
                                 <span class="model-control-icon">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"
-                                        fill="currentColor" class="bi bi-openai" viewBox="0 0 16 16">
-                                        <path
-                                            d="M14.949 6.547a3.94 3.94 0 0 0-.348-3.273 4.11 4.11 0 0 0-4.4-1.934A4.1 4.1 0 0 0 8.423.2 4.15 4.15 0 0 0 6.305.086a4.1 4.1 0 0 0-1.891.948 4.04 4.04 0 0 0-1.158 1.753 4.1 4.1 0 0 0-1.563.679A4 4 0 0 0 .554 4.72a3.99 3.99 0 0 0 .502 4.731 3.94 3.94 0 0 0 .346 3.274 4.11 4.11 0 0 0 4.402 1.933c.382.425.852.764 1.377.995.526.231 1.095.35 1.67.346 1.78.002 3.358-1.132 3.901-2.804a4.1 4.1 0 0 0 1.563-.68 4 4 0 0 0 1.14-1.253 3.99 3.99 0 0 0-.506-4.716m-6.097 8.406a3.05 3.05 0 0 1-1.945-.694l.096-.054 3.23-1.838a.53.53 0 0 0 .265-.455v-4.49l1.366.778q.02.011.025.035v3.722c-.003 1.653-1.361 2.992-3.037 2.996m-6.53-2.75a2.95 2.95 0 0 1-.36-2.01l.095.057L5.29 12.09a.53.53 0 0 0 .527 0l3.949-2.246v1.555a.05.05 0 0 1-.022.041L6.473 13.3c-1.454.826-3.311.335-4.15-1.098m-.85-6.94A3.02 3.02 0 0 1 3.07 3.949v3.785a.51.51 0 0 0 .262.451l3.93 2.237-1.366.779a.05.05 0 0 1-.048 0L2.585 9.342a2.98 2.98 0 0 1-1.113-4.094zm11.216 2.571L8.747 5.576l1.362-.776a.05.05 0 0 1 .048 0l3.265 1.86a3 3 0 0 1 1.173 1.207 2.96 2.96 0 0 1-.27 3.2 3.05 3.05 0 0 1-1.36.997V8.279a.52.52 0 0 0-.276-.445m1.36-2.015-.097-.057-3.226-1.855a.53.53 0 0 0-.53 0L6.249 6.153V4.598a.04.04 0 0 1 .019-.04L9.533 2.7a3.07 3.07 0 0 1 3.257.139c.474.325.843.778 1.066 1.303.223.526.289 1.103.191 1.664zM5.503 8.575 4.139 7.8a.05.05 0 0 1-.026-.037V4.049c0-.57.166-1.127.476-1.607s.752-.864 1.275-1.105a3.08 3.08 0 0 1 3.234.41l-.096.054-3.23 1.838a.53.53 0 0 0-.265.455zm.742-1.577 1.758-1 1.762 1v2l-1.755 1-1.762-1z" />
-                                    </svg>
+                                    <ProviderIcon :provider="provider" />
                                 </span>
 
                                 <span class="model-control-copy">
@@ -100,7 +96,7 @@
                             </button>
 
                             <div class="dropdown-menu dropdown-menu-start shadow-sm model-control-menu">
-                                <div class="model-control-section p-2" @click.stop>
+                                <div class="model-control-section" @click.stop>
                                     <label for="provider" class="model-control-section-title">Provider</label>
                                     <div class="d-flex gap-1">
                                         <select id="provider" class="form-select form-select-sm"
@@ -116,18 +112,25 @@
                                             <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
                                         </button>
                                     </div>
-                                    <small v-if="discoveryError" role="alert" class="text-danger">{{ discoveryError }}</small>
-                                    <small v-else-if="discovering" role="status">Loading models…</small>
-                                    <small v-else-if="pendingProvider !== provider">Choose a model to switch providers.</small>
-                                    <small v-if="pendingProvider !== 'openai'" class="d-block">
-                                        Text chat only. Refresh to check loaded models.
-                                    </small>
+                                    <!-- One line at a time, so the menu keeps its shape. -->
+                                    <div v-if="discoveryError" role="alert" class="model-control-note text-danger">{{ discoveryError }}</div>
+                                    <div v-else-if="discovering" role="status" class="model-control-note">Loading models…</div>
+                                    <div v-else-if="pendingProvider !== provider" class="model-control-note">
+                                        Choose a model below to switch.
+                                    </div>
+                                    <div v-else-if="pendingProvider !== 'openai'" class="model-control-note">
+                                        Refresh to see which models are loaded.
+                                    </div>
                                 </div>
+                                <!-- Outside the section above: this click should close the menu. -->
+                                <button type="button" class="btn btn-sm btn-outline-secondary model-control-connections"
+                                    :disabled="discovering || busy" @click="showConnections = true">
+                                    <i class="bi bi-plug me-1" aria-hidden="true"></i>Connections &amp; token budgets
+                                </button>
+
+                                <div class="model-control-divider"></div>
+
                                 <div class="model-control-section">
-                                    <button type="button" class="dropdown-item small" :disabled="discovering || busy"
-                                        @click="showConnections = true">
-                                        <i class="bi bi-plug me-1" aria-hidden="true"></i>Connections &amp; token budgets
-                                    </button>
                                     <div class="model-control-section-title">Models</div>
                                     <div class="model-options-list">
                                         <button v-for="m in choices" :key="m.key" type="button" :disabled="busy"
@@ -305,9 +308,8 @@
                                             </output>
                                         </div>
                                         <template v-else-if="msg.streaming">
-                                            <div v-if="!msg.content"
-                                                :class="['message-content', 'small', isOllama ? 'ollama-wait' : '']">
-                                                <span v-if="isOllama" role="status">{{ status }}</span>
+                                            <!-- What it is waiting for is in the footer's status line. -->
+                                            <div v-if="!msg.content" class="message-content small">
                                                 <output class="typing-dots" aria-label="Waiting for response">
                                                     <span class="typing-dot" aria-hidden="true"></span>
                                                     <span class="typing-dot" aria-hidden="true"></span>
@@ -337,10 +339,16 @@
                                         </div>
                                         <div v-if="msg.citations?.length" class="response-citations small">
                                             <span class="citations-label">Sources:</span>
-                                            <span v-for="c in msg.citations" :key="c.idx" class="citation-chip"
-                                                v-bs-tooltip="`chunk ${c.chunkIndex} - similarity ${c.similarity.toFixed(3)}`">
-                                                [{{ c.idx }}] {{ c.source }}
-                                            </span>
+                                            <template v-for="c in msg.citations" :key="c.idx">
+                                                <a v-if="c.url" class="citation-chip" :href="c.url" target="_blank"
+                                                    rel="noopener noreferrer nofollow" v-bs-tooltip="c.url">
+                                                    [{{ c.idx }}] {{ c.title }}
+                                                </a>
+                                                <span v-else class="citation-chip"
+                                                    v-bs-tooltip="`chunk ${c.chunkIndex} - similarity ${c.similarity.toFixed(3)}`">
+                                                    [{{ c.idx }}] {{ c.source }}
+                                                </span>
+                                            </template>
                                         </div>
                                         <div v-if="!msg.streaming && !msg.isWelcome && !isImagePending(msg)"
                                             class="message-actions">
@@ -368,7 +376,8 @@
                                             </button>
                                             <button v-if="msg.stats" type="button" class="msg-action"
                                                 data-stats-trigger v-bs-tooltip="{ title: 'Response stats', placement: 'bottom' }" aria-label="Response stats"
-                                                @click.stop="toggleStats(msg)">
+                                                :aria-expanded="String(openStatsFor === msg.id)"
+                                                @click.stop="toggleStats(msg, $event.currentTarget)">
                                                 <i class="bi bi-info-circle"></i>
                                             </button>
                                             <!-- A rendered picture has no text to copy, and the button
@@ -390,7 +399,8 @@
                                                 Retry without thinking
                                             </button>
                                             <SurfacePopover v-if="openStatsFor === msg.id && msg.stats"
-                                                class="stats-popover">
+                                                :class="['stats-popover', statsPlacement.below ? 'below' : '']"
+                                                :style="{ maxHeight: `${statsPlacement.maxHeight}px` }">
                                                 <div class="ui-surface-pop-title">Response stats</div>
                                                 <template v-for="(group, gi) in statsRows(msg.stats)" :key="gi">
                                                     <div v-if="gi" class="ui-surface-pop-divider"></div>
@@ -467,7 +477,7 @@
         </main>
 
         <footer class="app-header">
-            <div class="chat-wrapper p-3">
+            <div class="chat-wrapper px-3 pt-3">
                 <div :class="['input-area', 'rounded', 'p-3', activePromptMode ? 'prompt-mode-active' : '']">
                     <div class="row g-2 align-items-center flex-nowrap">
                         <!-- LEFT: actions -->
@@ -482,7 +492,7 @@
                                 <ul class="dropdown-menu cursor-pointer shadow">
                                     <li>
                                         <button class="dropdown-item d-flex align-items-center justify-content-between"
-                                            type="button" :disabled="isOllama" :aria-pressed="String(isWebSearchMode)"
+                                            type="button" :aria-pressed="String(isWebSearchMode)"
                                             @click="togglePromptMode('web-search')">
                                             <span class="d-flex align-items-center">
                                                 <i class="bi bi-globe me-2"></i>
@@ -511,7 +521,7 @@
                                         </button>
                                     </li>
                                     <li>
-                                        <button class="dropdown-item" type="button" :disabled="isOllama"
+                                        <button class="dropdown-item" type="button" :disabled="ragBusy"
                                             @click="embedFileInput?.click()">
                                             <i class="bi bi-file-earmark-arrow-up me-2"></i>Add files for embeddings
                                         </button>
@@ -533,7 +543,8 @@
                             </div>
 
                             <div v-if="activePromptMode" class="mode-pills">
-                                <span class="pill" :data-kind="activePromptMode">
+                                <span class="pill" :data-kind="activePromptMode"
+                                    v-bs-tooltip="isOllama ? 'The model\'s search terms go to Exa' : ''">
                                     <span class="pill-icon">
                                         <i :class="isImageMode ? 'bi bi-image' : 'bi bi-globe'"></i>
                                     </span>
@@ -642,8 +653,8 @@
                     </div>
                 </div>
 
-                <div class="d-flex justify-content-between align-items-center mt-2 gap-2 flex-wrap">
-                    <small id="statusText" style="color: var(--text-muted)">
+                <div class="d-flex justify-content-between align-items-center py-2 gap-2 flex-wrap">
+                    <small id="statusText" role="status" style="color: var(--text-muted)">
                         {{ ragBusy ? ragProgress : status }}
                     </small>
                     <small id="docStatus" style="color: var(--text-muted)">
@@ -652,8 +663,13 @@
                         </span>
                         <span v-if="hasEmbeddings">
                             <i class="bi bi-database"></i>
-                            {{ enabledSources.length }}/{{ ragSources.length }} embedded
+                            {{ searchableSources.length }}/{{ ragSources.length }} embedded
                         </span>
+                        <button v-if="outdatedSources.length" type="button" class="btn btn-link btn-sm p-0 ms-2"
+                            :disabled="ragBusy" v-bs-tooltip="'Indexed with the previous embedding model, so not searched yet'"
+                            @click="onReindex">
+                            Re-index {{ outdatedSources.length }}
+                        </button>
                     </small>
                     <small id="messageCount" style="color: var(--text-muted)">{{ messages.length }} messages</small>
                 </div>
@@ -725,7 +741,7 @@
                     <label for="ragMinSim" class="form-label">Min Similarity</label>
                     <input type="number" class="form-control" id="ragMinSim" min="0" max="1" step="0.01"
                         v-model.number="ragDraft.minSim" />
-                    <div class="form-text">Cosine threshold 0 &rarr; 1.</div>
+                    <div class="form-text">0 &rarr; 1. Good matches score above 0.6.</div>
                 </div>
                 <div class="col-6">
                     <label for="ragChunkTokens" class="form-label">Chunk Size (tokens)</label>
@@ -757,12 +773,13 @@
                         <legend class="form-label">Embedded Sources to Include</legend>
                         <div class="border rounded p-2 embedding-sources-list">
                             <div v-for="src in ragSources" :key="src"
-                                class="form-check d-flex align-items-center justify-content-between">
+                                class="form-check ps-0 d-flex align-items-center justify-content-between">
                                 <span class="d-flex align-items-center gap-2">
-                                    <input class="form-check-input mt-0" type="checkbox" :id="'src-' + src"
+                                    <input class="form-check-input mt-0 ms-0" type="checkbox" :id="'src-' + src"
                                         :checked="enabledSources.includes(src)"
                                         @change="toggleSource(src)" />
                                     <label class="form-check-label" :for="'src-' + src">{{ src }}</label>
+                                    <small v-if="outdatedSources.includes(src)" class="text-warning">needs re-indexing</small>
                                 </span>
                                 <button type="button" class="btn btn-sm btn-link text-danger p-0 px-1"
                                     v-bs-tooltip="'Remove embeddings for this file'"
@@ -773,7 +790,7 @@
                         </div>
                     </fieldset>
                     <div class="form-text mt-1">
-                        Using {{ enabledSources.length }} of {{ ragSources.length }} embedded files.
+                        Using {{ searchableSources.length }} of {{ ragSources.length }} embedded files.
                     </div>
                 </div>
                 <p v-else class="col-12 form-text mb-0">
@@ -793,7 +810,7 @@
         <Teleport to="body">
         <div class="toast-container app-toasts position-fixed top-0 end-0 p-3">
             <div v-for="t in toasts" :key="t.id"
-                :class="['toast', 'align-items-center', 'border-0', 'show', 'text-bg-' + t.type]"
+                :class="['toast', 'align-items-center', 'show', 'text-bg-' + t.type]"
                 role="alert" aria-live="assertive" aria-atomic="true">
                 <div class="d-flex">
                     <div class="toast-body">{{ t.message }}</div>
@@ -811,10 +828,17 @@ import { markdownToHtml, finalizeMarkdown, escapeHtml } from '@/utils/markdown.j
 import { highlightElement } from '@/utils/prism.js'
 import { renderStreamingMarkdown, resetStreamingRender } from '@/utils/streamingMarkdown.js'
 import { messageCopyText, writeClipboard } from '@/utils/clipboard.js'
+import { statsRows } from '@/utils/responseStats.js'
 import { base64ToBlob, toImageFileName, clickDownloadLink, IMAGE_MIME } from '@/utils/image.js'
 
 import { thinkingLabel, useModels } from '@/composables/useModels.js'
 import { useChatStream } from '@/composables/useChatStream.js'
+import {
+    createWebTools,
+    MIN_WEB_SEARCH_TOKENS,
+    usedSources,
+    WEB_SEARCH_OVERHEAD,
+} from '@/composables/useWebSearch.js'
 import { useConversations } from '@/composables/useConversations.js'
 import { useMessageTree } from '@/composables/useMessageTree.js'
 import { deleteImagesForMessages } from '@/utils/db.js'
@@ -827,9 +851,10 @@ import {
     IMAGE_QUALITIES,
 } from '@/composables/useImageSettings.js'
 import { extractTextFromFile, isSupportedDocument, getBaseName, DOC_ACCEPT } from '@/utils/documents.js'
-import { selectHistoryForRequest, estimateTokens, estimateContextUsage, nextHistoryRatio } from '@/composables/useTokens.js'
+import { selectHistoryForRequest, getRetrievalRoom, MIN_RETRIEVAL_TOKENS, estimateTokens, estimateContextUsage, nextHistoryRatio } from '@/composables/useTokens.js'
 import { vBsTooltip } from '@/directives/vBsTooltip.js'
 import BaseModal from '@/components/BaseModal.vue'
+import ProviderIcon from '@/components/ProviderIcon.vue'
 import ConnectionSettings from '@/components/ConnectionSettings.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import SurfacePopover from '@/components/SurfacePopover.vue'
@@ -897,6 +922,7 @@ const {
     activeThinking,
     setThinking,
     inspectModel,
+    checkRunning,
     discoverModels,
 } = useModels()
 
@@ -928,11 +954,14 @@ const {
     progress: ragProgress,
     lastResolvedRagTokens,
     hasEmbeddings,
-    hasEnabledSources,
+    outdatedSources,
+    searchableSources,
+    canSearchDocuments,
     init: initRag,
     updateSettings: updateRagSettings,
     toggleSource,
     embedText,
+    reindexOutdated,
     removeSource,
     clearEmbeddings,
     setDocContext,
@@ -1005,8 +1034,8 @@ const providerLabel = computed(
     () => providers.value.find((p) => p.id === provider.value)?.label || 'Unavailable profile',
 )
 
-// Web search, images and retrieval are OpenAI-only, so none of their state may
-// carry over to the next provider.
+// Images are OpenAI-only, and web search uses a different service for each
+// provider, so neither may carry over to the next one.
 watch(provider, () => {
     clearPromptMode()
     lastResolvedRagTokens.value = 0
@@ -1715,8 +1744,8 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         modelKey: currentModelKey.value,
         ollamaBudget: ollamaBudget.value,
     }
-    const useWebSearch = isWebSearchMode.value
-    const searchable = selection.provider === 'openai' && hasEnabledSources.value
+    let useWebSearch = isWebSearchMode.value
+    let searchable = canSearchDocuments.value
     const sendingStatus = `Sending to ${providerLabel.value}...`
     status.value = sendingStatus
 
@@ -1734,17 +1763,92 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
     // query. That is why the model is also given search_documents: it can
     // re-run the search with better phrasing when this comes back thin.
     let ragContext = ''
-    let turnCitations = []
+    const turnCitations = []
+
+    // Only a local model's context is small enough for search results to crowd
+    // out the rest. Half is kept back for searches the model runs itself.
+    let retrievalRoom = isOllama.value
+        ? getRetrievalRoom({
+              ...budgetOptions(),
+              historyTokens: selected.tokens,
+              ratio: getEstimatorRatio(),
+          })
+        : Infinity
+
+    if (useWebSearch && isOllama.value) {
+        retrievalRoom -= WEB_SEARCH_OVERHEAD
+
+        if (retrievalRoom < MIN_WEB_SEARCH_TOKENS) {
+            useWebSearch = false
+            showToast(
+                'Answering without web search: no room left in the context. Raise it in Connections or start a new chat.',
+                { type: 'warning' },
+            )
+        }
+    }
+
+    if (searchable && retrievalRoom / 2 < MIN_RETRIEVAL_TOKENS) {
+        searchable = false
+        showToast(
+            'No room left in the context to search your documents. Raise it in Connections or start a new chat.',
+            { type: 'warning' },
+        )
+    }
 
     if (searchable) {
         status.value = 'Searching documents...'
-        const retrieved = await safeRetrieve(prompt)
+        const retrieved = await safeRetrieve(prompt, {
+            budgetTokens: Math.min(ragSettings.budgetTokens, retrievalRoom / 2),
+        })
+
+        if (retrieved.error) {
+            // The model's own searches would fail the same way.
+            searchable = false
+            showToast(`Answering without your documents: ${retrieved.error}`, { type: 'warning' })
+        }
+
         ragContext = retrieved.context
-        turnCitations = retrieved.citations || []
+        turnCitations.push(...retrieved.citations)
+        retrievalRoom -= retrieved.tokens || 0
     } else {
         // No retrieval this turn, so nothing stale should be left behind for
         // the context widget to report either.
         lastResolvedRagTokens.value = 0
+    }
+
+    const showStatus = (text) => {
+        status.value = text
+    }
+
+    // Only what this turn offers the model. Each resolves with the result to send
+    // back and the room it takes up.
+    const tools = {}
+
+    if (searchable) {
+        tools.search_documents = async (args, { maxTokens }) => {
+            showStatus('Searching documents...')
+            const result = await searchDocuments(args, { known: turnCitations, maxTokens })
+
+            const isNew = (c) => !turnCitations.some((known) => known.idx === c.idx)
+            turnCitations.push(...(result.snippets || []).filter(isNew))
+
+            return { result, tokens: estimateTokens(result.context) }
+        }
+    }
+
+    if (useWebSearch && isOllama.value) {
+        const web = createWebTools({
+            citations: turnCitations,
+            userText: apiInput
+                .filter((m) => m.role === 'user')
+                .map((m) => m.content)
+                .join('\n'),
+            onStatus: showStatus,
+            onSearchFailed: (reason) =>
+                showToast(`Web search failed: ${reason}`, { type: 'warning' }),
+        })
+        tools.web_search = web.search
+        tools.read_web_page = web.readPage
     }
 
     try {
@@ -1759,18 +1863,32 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
             docContext: docContext.value,
             docName: docName.value,
             ragContext,
+            documentSources: searchable ? searchableSources.value : [],
             // Only offered when there is something to search; advertising it
             // over an empty index just invites a wasted round trip.
             enableDocumentSearch: searchable,
             onProviderStatus: (stage) => {
                 status.value = PROVIDER_STAGES[stage] || sendingStatus
             },
-            onToolStatus: () => {
-                status.value = 'Searching documents...'
-            },
-            onToolCall: async (name, args) => {
-                if (name === 'search_documents') return searchDocuments(args)
-                return { ok: false, error: `Unknown tool: ${name}` }
+            onToolCall: async (name, args, signal) => {
+                if (!Object.hasOwn(tools, name)) {
+                    return { ok: false, error: `Unknown tool: ${name}` }
+                }
+
+                if (retrievalRoom < MIN_RETRIEVAL_TOKENS) {
+                    return {
+                        ok: false,
+                        error: 'No room is left for more search results. Answer from what you already have.',
+                    }
+                }
+
+                const { result, tokens } = await tools[name](args, {
+                    maxTokens: retrievalRoom,
+                    signal,
+                })
+                retrievalRoom -= tokens
+
+                return result
             },
             onDelta: (text) => {
                 // Only the raw text is set; the directive renders it
@@ -1793,12 +1911,12 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
 
         botMsg.stats = result.stats.rounds ? result.stats : null
         botMsg.timestamp = Date.now()
-        botMsg.citations = turnCitations.length ? [...turnCitations] : null
+        botMsg.citations = turnCitations.length ? usedSources(turnCitations, result.text) : null
 
         // Injected documents and web results are billed as input but are not part
         // of selected.tokens. Don't attribute their cost to ordinary messages
         // when calibrating the history meter.
-        const hasExtraInput = docContext.value || ragContext || useWebSearch
+        const hasExtraInput = docContext.value || searchable || useWebSearch
 
         if (modelId && !hasExtraInput && !result.aborted) {
             estimatorRatio[modelId] = nextHistoryRatio(
@@ -1810,6 +1928,9 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         }
 
         await persistCurrentConversation()
+
+        // The model is loaded now, so its real context can be read.
+        if (isOllama.value) checkRunning(selection.provider)
 
         // Fire-and-forget: the title is cosmetic and its model call should not
         // hold up the next message.
@@ -1828,6 +1949,8 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         reportFailure(botMsg, e)
         botMsg.retryWithoutThinking = e.retryWithoutThinking === true
         botMsg.failedModel = modelId
+        // Thinking that used up the whole limit still took time and tokens.
+        botMsg.stats = e.stats || null
         botMsg.streaming = false
 
         await persistCurrentConversation()
@@ -2150,6 +2273,19 @@ async function onPickEmbedFiles(event) {
     }
 }
 
+async function onReindex() {
+    try {
+        const count = await reindexOutdated()
+        const message = `Re-indexed ${count} file${count === 1 ? '' : 's'}`
+
+        status.value = message
+        showToast(message, { type: 'success' })
+    } catch (err) {
+        status.value = `Re-indexing stopped: ${err.message}`
+        showToast(status.value, { type: 'error' })
+    }
+}
+
 function onClearDocContext() {
     // Not disabled when empty: a dead menu item gives no feedback and no
     // pointer cursor, so the click is answered with an explanation instead.
@@ -2382,50 +2518,31 @@ async function onSendOrStop() {
 
 // --- Response stats ---
 
-const toggleStats = (msg) => {
-    openStatsFor.value = openStatsFor.value === msg.id ? null : msg.id
+// The chat area clips whatever leaves it, so the popover opens on the side of
+// its button with more room and scrolls if even that is too short.
+const STATS_POPOVER_GAP = 22
+const statsPlacement = ref({ below: false, maxHeight: 0 })
+
+const placeStats = (trigger) => {
+    const area = chatContainer.value.getBoundingClientRect()
+    const button = trigger.getBoundingClientRect()
+    const above = button.top - area.top
+    const below = area.bottom - button.bottom
+
+    statsPlacement.value = {
+        below: below > above,
+        maxHeight: Math.floor(Math.max(above, below) - STATS_POPOVER_GAP),
+    }
 }
 
-// Three groups, separated by a rule. Rows that would read as zero are left out
-// entirely rather than shown as "0", which says nothing.
-const statsRows = (stats) => {
-    if (!stats) return []
-
-    const row = (label, value, muted = false) => ({ label, value, muted })
-
-    const identity = [row('Model', (stats.model || '\u2014').replace('gpt-', 'GPT-'))]
-    if (stats.rounds > 1) identity.push(row('API rounds', stats.rounds.toLocaleString(), true))
-
-    const tokens = [
-        row('Input tokens', (stats.inputTokens || 0).toLocaleString()),
-        row('Output tokens', (stats.outputTokens || 0).toLocaleString()),
-    ]
-    if (stats.cachedTokens) tokens.push(row('Cached tokens', stats.cachedTokens.toLocaleString(), true))
-    if (stats.reasoningTokens)
-        tokens.push(row('Reasoning tokens', stats.reasoningTokens.toLocaleString(), true))
-
-    const totals = [
-        row('Total tokens', ((stats.inputTokens || 0) + (stats.outputTokens || 0)).toLocaleString()),
-    ]
-
-    const elapsed =
-        stats.startTime && stats.completedAt
-            ? (stats.completedAt - stats.startTime) / 1000
-            : null
-
-    if (elapsed !== null) totals.push(row('Time to complete', `${elapsed.toFixed(1)}s`))
-    if (stats.genMs && stats.rounds > 1)
-        totals.push(row('Generating', `${(stats.genMs / 1000).toFixed(1)}s`, true))
-
-    // Generation speed, so divide by model time rather than wall clock --
-    // otherwise tool execution between rounds counts against the rate. Stats
-    // without genMs fall back to wall clock.
-    const genSecs = stats.genMs ? stats.genMs / 1000 : elapsed
-    if (genSecs && stats.outputTokens) {
-        totals.push(row('Tokens / sec', (stats.outputTokens / genSecs).toFixed(1)))
+const toggleStats = (msg, trigger) => {
+    if (openStatsFor.value === msg.id) {
+        openStatsFor.value = null
+        return
     }
 
-    return [identity, tokens, totals]
+    placeStats(trigger)
+    openStatsFor.value = msg.id
 }
 
 // --- Code Block Enhancement (Prism + Copy) ---
@@ -2899,7 +3016,24 @@ main.flex-fill,
    the page; the toasts themselves have to opt back in or the close button
    cannot be clicked. */
 .app-toasts .toast {
+    --toast-color: var(--text-info);
     pointer-events: auto;
+    /* Outlined like the red buttons. Bootstrap marks its own colours !important. */
+    border: 1px solid color-mix(in srgb, var(--toast-color) 55%, transparent);
+    background-color: var(--bg-secondary) !important;
+    color: var(--toast-color) !important;
+}
+
+.app-toasts .text-bg-success {
+    --toast-color: var(--text-success);
+}
+
+.app-toasts .text-bg-warning {
+    --toast-color: var(--text-warning);
+}
+
+.app-toasts .text-bg-danger {
+    --toast-color: var(--text-danger);
 }
 
 /*************************************************************
@@ -2912,7 +3046,7 @@ main.flex-fill,
 .model-control-btn {
     min-width: 200px;
     max-width: 260px;
-    height: 46px;
+    height: 48px;
     padding: 6px 10px;
     display: inline-flex;
     align-items: center;
@@ -2961,7 +3095,8 @@ main.flex-fill,
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    line-height: 1.05;
+    gap: 5px;
+    line-height: 1.15;
     text-align: left;
 }
 
@@ -2985,7 +3120,6 @@ main.flex-fill,
 .model-control-meta {
     font-size: 0.7rem;
     color: var(--text-muted);
-    margin-top: 2px;
 }
 
 .model-control-chevron {
@@ -2999,23 +3133,20 @@ main.flex-fill,
     transform: rotate(180deg);
 }
 
-.model-control-menu {
-    width: 280px;
-    max-width: min(75vw, 280px);
-    padding: 6px;
+/* Two classes, to win over the padding every menu shares further down. */
+.model-control .model-control-menu {
+    width: 290px;
+    max-width: min(75vw, 290px);
+    padding: 12px;
     border-radius: var(--radius-sm);
     /* A laptop viewport has to fit the menu plus the composer under it, so the
        whole surface is capped and scrolls if the sections still overflow. */
-    max-height: min(72dvh, 520px);
+    max-height: min(72dvh, 600px);
     overflow-y: auto;
     background: var(--bg-secondary) !important;
     border: 1px solid var(--border-color) !important;
     box-shadow: 0 18px 40px rgba(0, 0, 0, 0.32);
     margin-top: 8px !important;
-}
-
-.model-control-section {
-    padding: 0 2px;
 }
 
 .model-control-section-title {
@@ -3024,7 +3155,7 @@ main.flex-fill,
     letter-spacing: 0.08em;
     text-transform: uppercase;
     color: var(--text-muted);
-    margin: 0 4px 5px;
+    margin: 0 0 6px;
 }
 
 /* Model tags are case-sensitive, so they are shown as they are. */
@@ -3035,12 +3166,24 @@ main.flex-fill,
 .model-control-hint {
     font-size: 0.72rem;
     color: var(--text-muted);
-    padding-right: 8px;
+}
+
+.model-control-note {
+    margin-top: 6px;
+    font-size: 0.72rem;
+    line-height: 1.35;
+    color: var(--text-muted);
+}
+
+.model-control .model-control-connections {
+    --bs-btn-font-size: 0.8rem;
+    width: 100%;
+    margin-top: 10px;
 }
 
 .model-control-divider {
     height: 1px;
-    margin: 7px 2px;
+    margin: 12px 0;
     background: var(--border-color);
 }
 
@@ -3052,7 +3195,6 @@ main.flex-fill,
     gap: 0;
     max-height: min(182px, 30dvh);
     overflow-y: auto;
-    padding-right: 2px;
 }
 
 .model-option {
@@ -3091,7 +3233,7 @@ main.flex-fill,
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 3px;
     font-size: 0.74rem;
     color: var(--text-primary);
 }
@@ -3111,7 +3253,6 @@ main.flex-fill,
     flex-wrap: wrap;
     justify-content: center;
     gap: 6px;
-    padding: 0 4px;
 }
 
 .reasoning-chip {
@@ -3146,7 +3287,6 @@ main.flex-fill,
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 6px;
-    padding: 2px 4px 4px;
 }
 
 .model-stat-card {
@@ -3353,7 +3493,7 @@ main.flex-fill,
 }
 
 .dropdown-menu .dropdown-item-danger {
-    color: var(--bs-danger) !important;
+    color: var(--text-danger) !important;
 }
 
 /* Destructive choices are outlined rather than receiving the shared purple
@@ -3366,7 +3506,7 @@ main.flex-fill,
 }
 
 .dropdown-menu .dropdown-item-danger:active:not(:disabled) {
-    background-color: rgba(220, 53, 69, 0.3) !important;
+    background-color: rgba(var(--bs-danger-rgb), 0.2) !important;
     border-color: var(--bs-danger) !important;
     color: var(--bs-danger) !important;
 }
@@ -3424,18 +3564,7 @@ main.flex-fill,
 
 .message-error {
     margin: 0.25rem;
-    color: var(--bs-danger);
-}
-
-.ollama-wait {
-    display: flex;
-    align-items: center;
-    gap: 0.875rem;
-}
-
-.ollama-wait .typing-dots {
-    flex: none;
-    margin-inline: 0;
+    color: var(--text-danger);
 }
 
 .typing-shimmer {
@@ -3778,6 +3907,16 @@ main.flex-fill,
     overflow-wrap: anywhere;
 }
 
+a.citation-chip {
+    color: var(--text-info);
+    text-decoration: none;
+}
+
+a.citation-chip:hover,
+a.citation-chip:focus-visible {
+    border-color: var(--text-info);
+}
+
 /* Bounded so a large index scrolls inside the modal rather than pushing the
    Apply button off screen. */
 .embedding-sources-list {
@@ -3847,8 +3986,15 @@ main.flex-fill,
     position: absolute;
     left: 0;
     bottom: calc(100% + 6px);
-    z-index: 20;
+    /* Over the timestamp, which shows on hover at 1000. */
+    z-index: 1001;
     margin-bottom: 0;
+    overflow-y: auto;
+}
+
+.stats-popover.below {
+    top: calc(100% + 6px);
+    bottom: auto;
 }
 
 /*************************************************************
@@ -3961,7 +4107,7 @@ main.flex-fill,
 
 .form-control::placeholder,
 .message-input::placeholder {
-    color: var(--text-muted);
+    color: var(--text-placeholder);
 }
 
 /* Message Input Specific Styles */
@@ -4216,6 +4362,11 @@ pre[class*="language-"] {
 
 .pill-icon .bi-image {
     font-size: 1.25rem;
+}
+
+.modal {
+    /* Bootstrap's light theme would draw the lines inside almost white. */
+    --bs-border-color: var(--border-color);
 }
 
 .modal .modal-content {

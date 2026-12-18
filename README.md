@@ -1,6 +1,6 @@
 # Vue AI App
 
-A self-hosted chat client for the OpenAI [Responses API](https://platform.openai.com/docs/api-reference/responses): streaming conversations, web search, image generation, and retrieval over your own documents — with the document index and chat history kept in your browser, and your API key kept on your own server.
+A self-hosted chat client for the OpenAI [Responses API](https://platform.openai.com/docs/api-reference/responses): streaming conversations, web search, image generation, and retrieval over your own documents — with the document index and chat history kept in your browser, and your API keys kept on your own server.
 
 Vue 3 single-page app in front, small Express proxy behind. The browser never talks to OpenAI directly and never sees the key.
 
@@ -14,8 +14,8 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 
 - Streaming responses rendered incrementally as markdown, with syntax-highlighted code blocks (Prism grammars fetched on demand) and a copy button per block
 - Model registry — o3 through the GPT-6.2 family — with per-model reasoning effort remembered across sessions
-- Web search, run as a server-declared tool when you switch it on
-- Per-response stats: token counts, cached and reasoning tokens, elapsed time, tokens/sec
+- Web search when you switch it on: OpenAI's own for OpenAI models, [Exa](https://exa.ai) for Ollama models. Answers list the pages they cite as links
+- Per-response stats: token counts, cached and reasoning tokens, time to first text, elapsed time, tokens/sec. Ollama replies add model load, prompt reading and generation time as measured by the server; prompt speed appears when the server reports how much of the prompt came from its cache
 - A live context estimate for the next request, broken down by history, draft, documents and RAG
 - Regenerate, edit-and-resend, copy, and delete on any exchange
 
@@ -31,7 +31,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 ### Documents and retrieval
 
 - Attach a file as plain context: `.txt`, `.md`, `.log`, `.htm(l)`, `.pdf`, `.docx`, and common source-code extensions
-- Or embed files into a browser-side vector store and let the model search them. Embeddings use `text-embedding-3-small`; the index lives in IndexedDB and is never uploaded
+- Or embed files into a browser-side vector store and let the model search them. Embeddings are made by Ollama on the machine running the server; the index lives in IndexedDB and is never uploaded
 - The model can call a `search_documents` tool mid-answer. The tool is *declared* on the server but *executed* in the browser, because that is where the index is — the call is streamed back, the client runs the search and returns the result on a follow-up request
 - Answers cite the chunks they used, with source file and similarity score
 
@@ -55,6 +55,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 
 - A supported, security-patched Node.js release. Tested with Node.js `26.13.1` and npm `11.20.0`; keep your development and deployment runtimes up to date rather than relying only on package engine minimums.
 - An OpenAI API key for cloud features, or an Ollama server for text chat and titles.
+- Ollama on the same machine for document search, with either provider.
 
 ## Setup
 
@@ -88,7 +89,7 @@ The API listens on `http://localhost:3000` and the app on `http://localhost:5173
 
 The API has no login, so it only listens on this machine and only answers this app. Requests from other websites, and requests addressed to a domain name rather than `localhost` or an IP address, get a 403. Command-line tools on the same machine still work.
 
-To let other devices call it, set `HOST=0.0.0.0` in `server/.env` and restart. Anyone who can reach that port can then spend your OpenAI credit, so do this only on a network you trust.
+To let other devices call it, set `HOST=0.0.0.0` in `server/.env` and restart. Anyone who can reach that port can then spend your OpenAI and Exa credit, so do this only on a network you trust.
 
 ### Ollama (optional)
 
@@ -98,7 +99,7 @@ Open the model menu, choose a provider to list installed models, then click a mo
 
 **Connections** (plug icon or model menu) lets you switch profiles, type a model tag offline or explicitly test the connection to list models. Opening and saving this panel never probes Ollama. URLs are read-only in the browser: the backend accepts configured profiles, not arbitrary destinations. Ollama uses `/api/tags` for discovery and `/api/chat` for streaming text and titles.
 
-Discovery also checks `/api/ps` for loaded models. Use **Inspect model** in Connections to read a single model's configured context, advertised maximum and thinking capability from `/api/show`. The result is remembered in this browser until you inspect the model again. Load state is a snapshot: refresh after loading a model or changing its allocation. No polling or automatic probing on startup.
+Discovery also checks `/api/ps` for loaded models. Use **Inspect model** in Connections to read a single model's configured context, advertised maximum and thinking capability from `/api/show`. The result is remembered in this browser until you inspect the model again. Load state is a snapshot, shown with the time it was checked. It is read again after every reply, inspection, connection test and menu refresh, but never on startup or on a timer, so a model that Ollama has since unloaded still shows as loaded until the next check.
 
 For history planning the app prefers a custom budget, then the loaded runtime context, then an inspected `num_ctx`, then a 4,096-token fallback. The advertised maximum alone never determines the budget. Automatic planning reserves up to 1,024 tokens for output and leaves Ollama's settings alone. Custom budgets are saved in this browser per profile and model. Max output sets `num_predict` for chat. Context affects history planning only unless **Request this context size from Ollama** is checked. That option sends `num_ctx` for chat and titles and may reload the model or increase memory use. Uncheck **Custom token budget** and save to reset.
 
@@ -108,7 +109,35 @@ Ollama sends nothing until the first token exists, so loading a model, queueing 
 
 Max output covers both thinking and answer tokens. Retrying without thinking keeps the same limit. If a reply stops early, use **Adjust token budget**, raise **Max output**, save and regenerate. Planning for an already loaded context does not require changing the server allocation limit.
 
-The backend caps explicit `num_ctx` requests at 32,768 tokens by default. Set `OLLAMA_MAX_CONTEXT` in `server/.env` (4,096–1,048,576) and restart to change that ceiling. This does not increase the model's actual capacity or remove the app's history cap. Web search, image generation and embedding retrieval are OpenAI-only. Plain text file context works with either provider.
+The backend caps explicit `num_ctx` requests at 32,768 tokens by default. Set `OLLAMA_MAX_CONTEXT` in `server/.env` (4,096–1,048,576) and restart to change that ceiling. This does not increase the model's actual capacity or remove the app's history cap. Image generation is OpenAI-only. Plain text file context works with either provider.
+
+### Document search
+
+Documents are embedded by `embeddinggemma-2:270m` on this machine's Ollama (`OLLAMA_LOCAL_URL`), whichever provider answers the chat. Pull it once; it is about 300 MB:
+
+```bash
+ollama pull embeddinggemma-2:270m
+```
+
+It runs on the CPU, so it takes no GPU memory from the chat model. A question takes well under a second once the model is loaded; indexing is slower, at roughly a second per 500-token chunk on an older 4-core desktop.
+
+The model is told the names of the files ticked in RAG Settings, so it can search for "this file" without asking which one. Those names and the passages that match go to the provider you are chatting with. A model that cannot call tools still gets the passages that match your question; it just cannot search again in its own words. With Ollama, results are limited to what fits in the model's context, so a 4,096-token context leaves room for only a few passages.
+
+Files indexed with another embedding model are not searched until you click **Re-index** at the bottom of the page. The stored text is used, so the original files are not needed.
+
+### Web search with Ollama
+
+Ollama has no web search of its own, so the app uses [Exa](https://exa.ai). It needs no account or key: by default it goes through the free endpoint Exa runs for AI agents. That endpoint has a limit, which Exa does not publish, and Exa may change it. If you run into it, create a key and add it to `server/.env`, then restart:
+
+```ini
+EXA_API_KEY=...
+```
+
+Pick **Web Search** from the **+** menu. It is off until you do, and switches off again when you change provider. The model decides when to call `web_search`, and can open a result with `read_web_page`. It must be a model that can use tools; otherwise you get an error rather than an answer that quietly skipped the search.
+
+- **Limits.** One question can make at most 8 searches and page reads. With a key, the server logs the price of each request, but never what was searched for.
+- **Context.** Results and pages are cut to what fits. With a 4,096-token context there is no room, and the app answers without searching and tells you so.
+- **Safety.** Web pages can contain text meant to mislead a model. It can therefore only open pages that a search returned or that you linked yourself, never an address it made up, and never one on your own network. Pages are fetched by Exa, not by this server. Pictures in answers are shown as links, so that nothing loads by itself.
 
 ## Scripts
 
@@ -117,7 +146,7 @@ The backend caps explicit `num_ctx` requests at 32,768 tokens by default. Set `O
 | root | `npm start` | Runs the server and the Vite dev server together |
 | `server/` | `npm start` | API only, on `PORT` (default 3000) |
 | `openai-vue-app/` | `npm run dev` | App only, on 5173 |
-| `openai-vue-app/` | `npm test` | Runs the regression tests: document extraction, providers and Ollama, stream handling, clipboard, saved conversations. No network or inference |
+| `openai-vue-app/` | `npm test` | Runs the regression tests: document extraction, providers and Ollama, document search, web search, stream handling, clipboard, saved conversations. No network or inference |
 | `openai-vue-app/` | `npm run build` | Production bundle into `dist/` |
 | `openai-vue-app/` | `npm run preview` | Serves the built bundle |
 
@@ -146,17 +175,17 @@ openai-vue-app/          Vue 3 + Vite front end
     main.js              Entry: vendor CSS, Bootstrap runtime, mount
     assets/main.css      Theme tokens, base styles, scrollbars
     components/          BaseModal, ConfirmModal, ConnectionSettings, SurfacePopover
-    composables/         Chat stream, message tree, conversations, models, RAG, tokens, toasts, confirm
+    composables/         Chat stream, message tree, conversations, models, RAG, web search, tokens, toasts, confirm
     directives/          v-bs-tooltip
     utils/               IndexedDB, message tree shape, markdown, Prism, documents, images, clipboard
 
 server/                  Express proxy (MVC)
   routes/                Endpoint definitions
   controllers/           Request/response handling
-  services/              OpenAI and Ollama calls, streaming
+  services/              OpenAI, Ollama and Exa calls, streaming
   middleware/            Refuses requests from other websites
   config/                Model registry, system prompt, context instructions
-  utils/                 History sanitizing, token counting
+  utils/                 History sanitizing, token counting, public address check
 ```
 
 The front end resolves `@` to `src/`, configured in `vite.config.js` and mirrored in `jsconfig.json` for the editor.
@@ -169,8 +198,11 @@ Every route is proxied; none of them accept a model id the registry doesn't know
 | --- | --- | --- |
 | `POST` | `/api/chat` | Streams a response (SSE passthrough), including tool calls |
 | `GET` | `/api/models` | The model registry and defaults, revalidated on every load |
+| `GET` | `/api/models/:provider/running` | Which models an Ollama profile has loaded |
 | `POST` | `/api/title` | Generates a conversation title from the first exchange |
-| `POST` | `/api/embeddings` | Batch-embeds text chunks |
+| `POST` | `/api/embeddings` | Batch-embeds text with the local Ollama (`kind`: `query` or `document`) |
+| `POST` | `/api/web/search` | Searches the web with Exa, for Ollama models |
+| `POST` | `/api/web/page` | Returns the text of one public web page, through Exa |
 | `POST` | `/api/image/generate-image` | Generates an image |
 | `POST` | `/api/image/edit-image` | Refines one from a text instruction (multipart, in-memory, 25 MB cap) |
 
@@ -180,15 +212,15 @@ Most of what you'd want to change lives in `server/config/`:
 
 - **`models.js`** — the registry. Each entry sets its output-token field, default cap, context window, and which reasoning efforts it accepts. `DEFAULT_MODEL_KEY` picks the startup model; `TITLE_MODEL` names the cheap model used for titles.
 - **`systemPrompt.js`** — the standing system prompt.
-- **`contextInstructions.js`** — how the model is told to treat attached documents and retrieved passages.
+- **`contextInstructions.js`** — how the model is told to treat attached documents, retrieved passages and web results.
 
 RAG defaults (chunk size, overlap, top-k, similarity floor, token budget) are in `composables/useRag.js` and adjustable per session from the RAG settings dialog. Overrides persist in `localStorage`; bumping `RAG_PRESET_VERSION` discards stale ones.
 
 ## Data and privacy
 
-Conversations, generated images and document embeddings all live in your browser's IndexedDB (`PLBChatDB` and `embeddingsDB`) — there is no database on the server and no user accounts. The server holds the API key, forwards requests, and stores nothing.
+Conversations, generated images and document embeddings all live in your browser's IndexedDB (`PLBChatDB` and `embeddingsDB`) — there is no database on the server and no user accounts. The server holds the API keys, forwards requests, and stores nothing.
 
-Chat history, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Image and embedding requests go to OpenAI. Clearing site data deletes the local history irreversibly.
+Chat history, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Image requests go to OpenAI. With Web Search on, an Ollama model's search terms and the addresses of the pages it opens go to Exa; the model writes those terms from your messages. Embedding happens on the machine running the server, but the passages that match a question, and the names of the files searched, go to the provider answering it. Clearing site data deletes the local history irreversibly.
 
 ## Notes and limits
 

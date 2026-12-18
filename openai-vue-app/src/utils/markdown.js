@@ -187,6 +187,13 @@ export const renderer = {
             safeHref,
         )}"${t} target="_blank" rel="noopener noreferrer nofollow ugc">${label}</a>`
     },
+
+    // A link, not a picture. The browser would load a picture by itself, and its
+    // address can carry text from the chat to whoever runs that server. A web page
+    // the model has read could ask it to write exactly that.
+    image({ href, title, text }) {
+        return this.link({ href, title, text: text || href })
+    },
 }
 
 let configured = false

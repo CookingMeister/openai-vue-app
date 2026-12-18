@@ -213,6 +213,8 @@ export const serializeTree = () => ({
         content: node.content,
         timestamp: node.timestamp,
         ...(node.stats ? { stats: node.stats } : {}),
+        // Without them an answer's [1] would point at nothing after a reload.
+        ...(node.citations?.length ? { citations: node.citations.map((c) => ({ ...c })) } : {}),
         ...(node.errorText ? { errorText: node.errorText } : {}),
         // What the buttons under a failed answer depend on.
         ...(node.retryWithoutThinking ? { retryWithoutThinking: true } : {}),

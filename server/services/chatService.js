@@ -2,8 +2,15 @@ import axios from 'axios'
 
 import { getModel, DEFAULT_MODEL_KEY, MODELS } from '../config/models.js'
 import { SYSTEM_PROMPT } from '../config/systemPrompt.js'
-import { CONTEXT_INSTRUCTIONS } from '../config/contextInstructions.js'
-import { generationOptions, streamOllama, validSelection, validThinking } from './ollama.js'
+import { contextInstructions, describeSources, webInstructions } from '../config/contextInstructions.js'
+import {
+    generationOptions,
+    readToolMessages,
+    streamOllama,
+    toOllamaTool,
+    validSelection,
+    validThinking,
+} from './ollama.js'
 import { sanitizeHistoryForOpenAI } from '../utils/history.js'
 
 const RESPONSES_URL = 'https://api.openai.com/v1/responses'
@@ -42,6 +49,35 @@ const SEARCH_DOCUMENTS_TOOL = {
     strict: true,
 }
 
+// For Ollama models only: OpenAI has a web search of its own. The client runs
+// these too, through /api/web, so that a turn has one tool loop.
+const WEB_TOOLS = [
+    {
+        name: 'web_search',
+        description:
+            'Searches the public web and returns the best matching pages, each with an [id], title, URL, date and a short extract. Use it for recent events, facts that may have changed, and anything you are not certain of.',
+        parameters: {
+            properties: {
+                query: {
+                    type: 'string',
+                    description:
+                        'What to look for, as a full description rather than bare keywords. It must make sense without the conversation.',
+                },
+            },
+        },
+    },
+    {
+        name: 'read_web_page',
+        description:
+            'Opens one web page and returns its text. Only works for a URL returned by web_search or written by the user. Use it when an extract is not enough to answer.',
+        parameters: {
+            properties: {
+                url: { type: 'string', description: 'The URL, exactly as it was given.' },
+            },
+        },
+    },
+]
+
 // The client picks a reasoning effort, but it does not get to decide whether
 // the model accepts one. Sending `reasoning` to a model without reasoning
 // options is a 400, and sending an effort outside the model's own list is a
@@ -63,6 +99,64 @@ const resolveReasoning = (modelKey, requested) => {
     return options[0]
 }
 
+// Enough to recognise a document by, without a long list filling a small context.
+const MAX_SOURCE_NAMES = 30
+const MAX_SOURCE_NAME_LENGTH = 120
+
+const cleanSourceNames = (sources) =>
+    (Array.isArray(sources) ? sources : [])
+        .filter((name) => typeof name === 'string' && name.trim())
+        .slice(0, MAX_SOURCE_NAMES)
+        .map((name) => name.replace(/\s+/g, ' ').trim().slice(0, MAX_SOURCE_NAME_LENGTH))
+
+// What this turn adds to the request: how to search the web, which documents can
+// be searched, how to use the text supplied, then that text. Often empty.
+const buildContext = ({
+    docContext = '',
+    docName = '',
+    ragContext = '',
+    documentSources = [],
+    canSearch = false,
+    canSearchWeb = false,
+}) => {
+    const names = cleanSourceNames(documentSources)
+    const sources = [
+        ...(canSearchWeb ? [webInstructions(new Date().toLocaleDateString('en-CA'))] : []),
+        ...(names.length ? [describeSources(names, canSearch)] : []),
+    ]
+    const hasDoc = !!docContext.trim()
+    const hasRag = !!ragContext.trim()
+
+    if (!hasDoc && !hasRag) return sources
+
+    let content = ''
+
+    if (hasDoc) {
+        content += `### Uploaded Document (Background Context):
+**File:** ${docName || 'Document'}
+
+${docContext}
+
+`
+    }
+
+    if (hasRag) {
+        content += `### Retrieved Snippets (Ranked by Relevance, from Vector Database):
+${ragContext}
+`
+    }
+
+    return [...sources, contextInstructions({ hasDoc, hasRag, canSearch }), content]
+}
+
+// Holds back the trailing user turn, if that is what it is.
+const splitTail = (input) => {
+    const history = [...input]
+    const tail = history.at(-1)?.role === 'user' ? history.pop() : null
+
+    return { history, tail }
+}
+
 // Assembles the final input: system prompt, history, then the retrieved
 // context, then the user's current message.
 //
@@ -75,56 +169,32 @@ const resolveReasoning = (modelKey, requested) => {
 // This runs server-side rather than in the client because the system prompt
 // does: a client-injected system message would otherwise have to suppress the
 // real one, and getting that wrong silently drops the app's entire persona.
-const buildInput = (input, { docContext = '', docName = '', ragContext = '' } = {}) => {
-    const messages = [{ role: 'system', content: SYSTEM_PROMPT }]
+const buildInput = (input, context) => {
+    const { history, tail } = splitTail(input)
 
-    const hasDoc = !!docContext.trim()
-    const hasRag = !!ragContext.trim()
+    return [
+        { role: 'system', content: SYSTEM_PROMPT },
+        ...history,
+        ...buildContext(context).map((content) => ({ role: 'system', content })),
+        ...(tail ? [tail] : []),
+    ]
+}
 
-    const history = [...input]
+// Same order for Ollama, but the context travels inside the user's message.
+// Many local chat templates only honour a system message in first place: later
+// ones are dropped, or rejected outright.
+const buildOllamaMessages = (input, context) => {
+    const { history, tail } = splitTail(input)
+    const blocks = buildContext(context)
 
-    // Hold back the trailing user turn, if that is what it is.
-    const tail =
-        history.length && history[history.length - 1]?.role === 'user' ? history.pop() : null
+    const question = blocks.length && tail ? `### User query:\n${tail.content}` : tail?.content
+    const content = [...blocks, question].filter(Boolean).join('\n\n')
 
-    messages.push(...history)
-
-    if (hasDoc || hasRag) {
-        let citationInstructions = CONTEXT_INSTRUCTIONS.base
-
-        if (hasDoc && hasRag) {
-            citationInstructions += `\n${CONTEXT_INSTRUCTIONS.hybrid}`
-        } else if (hasDoc) {
-            citationInstructions += `\n${CONTEXT_INSTRUCTIONS.docOnly}`
-        } else {
-            citationInstructions += `\n${CONTEXT_INSTRUCTIONS.ragOnly}`
-        }
-
-        messages.push({ role: 'system', content: citationInstructions })
-
-        let contextContent = ''
-
-        if (hasDoc) {
-            contextContent += `### Uploaded Document (Background Context):
-**File:** ${docName || 'Document'}
-
-${docContext}
-
-`
-        }
-
-        if (hasRag) {
-            contextContent += `### Retrieved Snippets (Ranked by Relevance, from Vector Database):
-${ragContext}
-`
-        }
-
-        messages.push({ role: 'system', content: contextContent })
-    }
-
-    if (tail) messages.push(tail)
-
-    return messages
+    return [
+        { role: 'system', content: SYSTEM_PROMPT },
+        ...history,
+        ...(content ? [{ role: 'user', content }] : []),
+    ]
 }
 
 const buildPayload = ({
@@ -139,6 +209,7 @@ const buildPayload = ({
     docContext = '',
     docName = '',
     ragContext = '',
+    documentSources = [],
 }) => {
     const key = MODELS[modelKey] ? modelKey : DEFAULT_MODEL_KEY
     const cfg = getModel(key)
@@ -148,7 +219,13 @@ const buildPayload = ({
     // prompt would both break the round.
     const resolvedInput = previousResponseId
         ? input
-        : buildInput(sanitizeHistoryForOpenAI(input), { docContext, docName, ragContext })
+        : buildInput(sanitizeHistoryForOpenAI(input), {
+              docContext,
+              docName,
+              ragContext,
+              documentSources,
+              canSearch: enableDocumentSearch,
+          })
 
     const payload = {
         model: cfg.id,
@@ -203,8 +280,8 @@ const buildPayload = ({
     return payload
 }
 
-// Text chat only: the OpenAI tools are refused rather than dropped, so a request
-// never quietly does less than was asked, and nothing falls back to OpenAI.
+// Anything that cannot be done is refused rather than dropped, so a request never
+// quietly does less than was asked, and nothing falls back to OpenAI.
 const streamOllamaChat = async (req, res) => {
     const {
         provider,
@@ -215,16 +292,19 @@ const streamOllamaChat = async (req, res) => {
         previousResponseId,
         useWebSearch,
         enableDocumentSearch,
-        docContext = '',
-        docName = '',
+        toolMessages,
+        docContext,
+        docName,
+        ragContext,
+        documentSources,
     } = req.body
 
-    const wantsOpenAITools = previousResponseId || useWebSearch || enableDocumentSearch
-
-    if (!validSelection(provider, modelKey) || wantsOpenAITools) {
-        res.status(400).json({ error: 'Select an available Ollama model and disable OpenAI tools.' })
+    if (!validSelection(provider, modelKey) || previousResponseId) {
+        res.status(400).json({ error: 'Select an available Ollama model.' })
         return
     }
+
+    const canSearchWeb = useWebSearch === true
 
     const options = generationOptions(ollamaBudget)
     if (!options) {
@@ -237,13 +317,41 @@ const streamOllamaChat = async (req, res) => {
         return
     }
 
+    const rounds = readToolMessages(toolMessages)
+    if (!rounds) {
+        res.status(400).json({ error: 'Invalid tool results. Send the message again.' })
+        return
+    }
+
     // Tool-trace items are Responses API shapes that Ollama does not understand.
     const history = sanitizeHistoryForOpenAI(input).filter((m) =>
         ['user', 'assistant', 'system'].includes(m.role),
     )
-    const messages = buildInput(history, { docContext, docName })
+    const messagesFor = (canSearch) => [
+        ...buildOllamaMessages(history, {
+            docContext,
+            docName,
+            ragContext,
+            documentSources,
+            canSearch,
+            canSearchWeb,
+        }),
+        ...rounds,
+    ]
+    const canSearch = enableDocumentSearch === true
+    const tools = [...(canSearch ? [SEARCH_DOCUMENTS_TOOL] : []), ...(canSearchWeb ? WEB_TOOLS : [])]
 
-    await streamOllama(res, provider, modelKey, messages, options, think)
+    await streamOllama(res, {
+        provider,
+        model: modelKey,
+        messages: messagesFor(canSearch),
+        options,
+        think,
+        tools: tools.length ? tools.map(toOllamaTool) : undefined,
+        // Documents were already searched once for this question, so a model without
+        // tools can still use them. It has no way at all to search the web.
+        messagesWithoutTools: canSearchWeb ? null : messagesFor(false),
+    })
 }
 
 const streamChatCompletion = async (req, res) => {
@@ -260,6 +368,7 @@ const streamChatCompletion = async (req, res) => {
         docContext = '',
         docName = '',
         ragContext = '',
+        documentSources = [],
     } = req.body || {}
 
     if (!Array.isArray(input) || input.length === 0) {
@@ -289,6 +398,7 @@ const streamChatCompletion = async (req, res) => {
         docContext,
         docName,
         ragContext,
+        documentSources,
     })
 
     // The browser aborts by dropping the connection. Without this the upstream

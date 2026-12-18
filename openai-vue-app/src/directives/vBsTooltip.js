@@ -67,8 +67,13 @@ export const vBsTooltip = {
         // tooltip with the pointer nowhere near. :focus-visible tells the two
         // apart: it stays true for keyboard users, who do want the label, and
         // false when focus was restored after a click.
+        //
+        // Nor may it return while the panel its trigger opened is showing: the
+        // tooltip would cover it as soon as the pointer moved.
         el._tooltipShowHandler = (event) => {
-            if (!el.matches(':hover') && !el.matches(':focus-visible')) {
+            const isOpen = el.getAttribute('aria-expanded') === 'true'
+
+            if (isOpen || (!el.matches(':hover') && !el.matches(':focus-visible'))) {
                 event.preventDefault()
             }
         }

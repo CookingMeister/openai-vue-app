@@ -120,21 +120,37 @@ export const withDetails = (model, details) => {
     }
 }
 
-// `running` is the server's list of loaded models, or null when it is unknown.
-const toOllamaModel = (providerId, tag, running) => {
-    const active = running?.find((m) => m.name === tag)
+// The context each model was last given this session. A server unloads idle
+// models after a few minutes but gives them the same context next time, so
+// planning keeps using it.
+const runtimeContexts = new Map()
+
+// `running` is the server's list of loaded models, or null when the check failed,
+// which leaves whatever the last one found.
+export const withRunning = (model, providerId, running) => {
+    const key = `${providerId}:${model.key}`
+    // A tag typed without a version means :latest.
+    const active = running?.find((m) => m.name === model.key || m.name === `${model.key}:latest`)
+
+    if (active?.contextWindow) runtimeContexts.set(key, active.contextWindow)
 
     return withDetails(
         {
-            key: tag,
-            id: tag,
-            label: tag,
-            loaded: running ? !!active : null,
-            runtimeContext: active?.contextWindow ?? null,
+            ...model,
+            loaded: running ? !!active : (model.loaded ?? null),
+            checkedAt: running ? Date.now() : (model.checkedAt ?? null),
+            runtimeContext: runtimeContexts.get(key) ?? null,
         },
-        detailsStore.get(providerId, tag),
+        model.details,
     )
 }
+
+const toOllamaModel = (providerId, tag, running) =>
+    withRunning(
+        { key: tag, id: tag, label: tag, details: detailsStore.get(providerId, tag) },
+        providerId,
+        running,
+    )
 
 const savedBudget = (id, model) => {
     const { contextWindow, defaultMax, setContext } = budgetStore.get(id, model) || {}
@@ -159,6 +175,29 @@ export const thinkingLabel = (value) => {
     return value.charAt(0).toUpperCase() + value.slice(1)
 }
 
+// Changes what is known about a profile's models wherever they are listed. Which
+// model chat uses is not affected.
+const updateListed = (id, change) => {
+    if (id === provider.value) models.value = models.value.map(change)
+    if (id === pendingProvider.value) choices.value = choices.value.map(change)
+}
+
+// Asks which models are loaded. Only called after something that contacted the
+// server anyway, never on startup or on a timer. Resolves with null if unknown.
+const checkRunning = async (id, signal) => {
+    let running = null
+
+    try {
+        const res = await fetch(`/api/models/${encodeURIComponent(id)}/running`, { signal })
+        if (res.ok) running = (await res.json()).running ?? null
+    } catch {
+        // Load state is a detail: whatever prompted this has already succeeded.
+    }
+
+    updateListed(id, (m) => withRunning(m, id, running))
+    return running
+}
+
 const listModels = async (id, signal) => {
     if (id === 'openai') return cloudModels.value
 
@@ -170,11 +209,11 @@ const listModels = async (id, signal) => {
         throw new Error(data?.error || `Could not list models (HTTP ${res.status})`)
     }
 
+    updateListed(id, (m) => withRunning(m, id, data.running))
     return data.models.map((tag) => toOllamaModel(id, tag, data.running))
 }
 
-// Reads one model's metadata without loading it, and updates it wherever it is
-// listed. Which model chat uses is not affected.
+// Reads one model's metadata without loading it.
 const inspectModel = async (id, tag, signal) => {
     const res = await fetch(`/api/models/${encodeURIComponent(id)}/inspect`, {
         method: 'POST',
@@ -190,10 +229,7 @@ const inspectModel = async (id, tag, signal) => {
 
     detailsStore.set(id, tag, details)
 
-    const update = (list) => list.map((m) => (m.key === tag ? withDetails(m, details) : m))
-    if (id === provider.value) models.value = update(models.value)
-    if (id === pendingProvider.value) choices.value = update(choices.value)
-
+    updateListed(id, (m) => (m.key === tag ? withDetails(m, details) : m))
     return details
 }
 
@@ -415,6 +451,7 @@ export const useModels = () => {
         setThinking,
         listModels,
         inspectModel,
+        checkRunning,
         discoverModels,
         savedBudget,
         applyConnection,

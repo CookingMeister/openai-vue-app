@@ -40,6 +40,20 @@ const focusable = () =>
         (el) => el.offsetParent !== null || el === document.activeElement,
     )
 
+// An explicit autofocus wins, then the first control in the body, then in the
+// footer, where a confirmation has Cancel first. The close button is skipped: it
+// comes first in the markup but is never what a dialog was opened for.
+const initialFocus = () => {
+    const items = focusable()
+
+    return (
+        root.value?.querySelector('[autofocus]') ||
+        items.find((el) => el.closest('.modal-body')) ||
+        items.find((el) => el.closest('.modal-footer')) ||
+        root.value
+    )
+}
+
 const dialogKey = Symbol('dialog')
 
 const onKeydown = (event) => {
@@ -81,10 +95,7 @@ onMounted(async () => {
     document.addEventListener('keydown', onKeydown)
 
     await nextTick()
-    // An explicit autofocus wins; otherwise the first control, falling back to
-    // the dialog itself so the keydown handler still has somewhere to land.
-    const target = root.value?.querySelector('[autofocus]') || focusable()[0] || root.value
-    target?.focus()
+    initialFocus()?.focus()
 })
 
 onBeforeUnmount(() => {

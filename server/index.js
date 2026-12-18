@@ -6,6 +6,7 @@ import imageRoutes from './routes/image.js'
 import modelRoutes from './routes/models.js'
 import titleRoutes from './routes/title.js'
 import embeddingRoutes from './routes/embeddings.js'
+import webRoutes from './routes/web.js'
 import { sameSiteOnly } from './middleware/sameSiteOnly.js'
 
 dotenv.config()
@@ -32,6 +33,7 @@ app.use('/api/image', imageRoutes)
 app.use('/api/models', modelRoutes)
 app.use('/api/title', titleRoutes)
 app.use('/api/embeddings', embeddingRoutes)
+app.use('/api/web', webRoutes)
 
 // Express recognises an error handler by its four arguments. Body-parser errors
 // carry their own status (413 for an oversized request, 400 for bad JSON).
