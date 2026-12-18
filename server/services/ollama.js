@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
+import { closedSignal } from '../utils/closedSignal.js'
+
 // Ollama client: discovery, inspection, streaming chat and titles, spoken over
 // Ollama's native API. Profiles are read from the environment on each call
 // because dotenv.config() runs after this module is loaded.
@@ -90,6 +92,12 @@ export const validThinking = (value) => value === undefined || isThinkingValue(v
 // Marks messages written here, which are safe to show to the user as they are.
 class OllamaError extends Error {}
 
+// The one failure the user can do something about without reading Ollama's logs.
+const explainMemory = (reason) =>
+    /out of memory|requires more system memory/i.test(reason)
+        ? 'Ollama ran out of memory. Try again, or use a smaller model or a shorter question.'
+        : null
+
 const request = async (provider, path, body, signal) => {
     const profile = profiles().find((p) => p.id === provider)
     if (!profile) throw new Error('Unknown Ollama profile')
@@ -107,9 +115,11 @@ const request = async (provider, path, body, signal) => {
     if (!response.ok) {
         const reason = await response.text().catch(() => '')
         const error = new OllamaError(
-            `Ollama returned HTTP ${response.status}. Check the model tag and Ollama logs.`,
+            explainMemory(reason) ??
+                `Ollama returned HTTP ${response.status}. Check the model tag and Ollama logs.`,
         )
         error.status = response.status
+        error.tooLong = response.status === 400 && /context length/i.test(reason)
         error.toolsUnsupported =
             response.status === 400 && /does not support.*\btools\b/i.test(reason)
         throw error
@@ -180,6 +190,32 @@ export const readRunning = async (req, res) => {
 
     res.setHeader('Cache-Control', 'no-store')
     res.json({ running: await listRunning(provider) })
+}
+
+// Loads a model ahead of a question, to find out how much context the server
+// gives it. The question would load it anyway, so this takes no extra time.
+export const loadModel = async (req, res) => {
+    const { provider } = req.params
+    const model = req.body?.model
+
+    if (!validSelection(provider, model)) {
+        res.status(400).json({ error: 'Invalid model or profile' })
+        return
+    }
+
+    const signal = AbortSignal.any([
+        closedSignal(res),
+        AbortSignal.timeout(FIRST_DATA_TIMEOUT_MS),
+    ])
+
+    try {
+        // No prompt: load only.
+        const response = await request(provider, 'generate', { model, stream: false }, signal)
+        await response.json()
+        res.json({ running: await listRunning(provider) })
+    } catch {
+        res.status(502).json({ error: 'Cannot load this model. Check the Ollama server.' })
+    }
 }
 
 // Newer servers list what `think` accepts for each model, and [false] there
@@ -320,13 +356,14 @@ export const readToolMessages = (messages = []) => {
 // --- Embeddings ---
 
 // Always on this machine, and on its CPU: the model is small enough for that,
-// and on the GPU it would compete with the chat model for memory.
-export const embed = async (model, input) => {
+// and on the GPU it would compete with the chat model for memory. Without
+// `truncate`, text over the model's context is an error rather than cut short.
+export const embed = async (model, input, { truncate, signal }) => {
     const response = await request(
         'local',
         'embed',
-        { model, input, options: { num_gpu: 0, num_ctx: EMBED_CONTEXT } },
-        AbortSignal.timeout(EMBED_TIMEOUT_MS),
+        { model, input, truncate, options: { num_gpu: 0, num_ctx: EMBED_CONTEXT } },
+        AbortSignal.any([signal, AbortSignal.timeout(EMBED_TIMEOUT_MS)]),
     )
 
     return (await response.json()).embeddings
@@ -488,7 +525,10 @@ export const streamOllama = async (
             stallTimer.refresh()
 
             if (part.error) {
-                throw new OllamaError('Ollama reported a generation error. Check the server logs.')
+                throw new OllamaError(
+                    explainMemory(part.error) ??
+                        'Ollama reported a generation error. Check the server logs.',
+                )
             }
 
             if (part.message?.thinking) {

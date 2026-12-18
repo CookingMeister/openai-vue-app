@@ -3,7 +3,7 @@
 import json
 import re
 
-from support import APP_URL, add_document, fake_embeddings, last_chat, received
+from support import APP_URL, RATES, ROOMY, add_document, fake_embeddings, last_chat, received
 
 
 def test_settings_can_be_saved_with_enter(open_chat):
@@ -47,11 +47,23 @@ def test_vague_question_still_names_the_documents(open_chat):
 
 
 def test_model_that_keeps_searching_has_to_answer(open_chat):
-    chat = open_chat('loop:1')
+    chat = open_chat('loop:1', ROOMY)
     fake_embeddings(chat)
     add_document(chat)
     chat.ask_and_wait('what is the rate')
     assert 'Final answer [1] after 5' in chat.answers()[-1]
+
+
+def test_room_the_model_uses_for_thinking_is_counted(open_chat):
+    budget = {'contextWindow': 8192, 'defaultMax': 1024, 'setContext': False}
+    chat = open_chat('loop:1', budget)
+    fake_embeddings(chat)
+    add_document(chat)
+    chat.ask_and_wait('think hard about the rate')
+    assert 'Final answer [1] after' in chat.answers()[-1]
+    parts = [m['content'] + m.get('thinking', '') for m in last_chat()['messages']]
+    words = len(' '.join(parts).split())
+    assert words * 1.3 + budget['defaultMax'] < budget['contextWindow']
 
 
 def test_model_without_tools_still_gets_the_passages(open_chat):
@@ -83,10 +95,111 @@ def test_tiny_context_is_not_filled_with_passages(open_chat):
     add_document(chat)
     before = len(embedded)
     chat.ask('what is the rate')
-    chat.page.locator('.toast', has_text='No room left').wait_for()
+    chat.page.locator('.toast', has_text='no room left').wait_for()
     chat.wait()
     assert len(embedded) == before
     assert 'tools' not in last_chat()
+
+
+def hold_embeddings(chat, answer_first=0):
+    """Leaves embedding requests unanswered, after the first few. Returns them."""
+    held, seen = [], []
+
+    def answer(route):
+        seen.append(route)
+        if len(seen) <= answer_first:
+            finish_embedding(route)
+        else:
+            held.append(route)
+
+    chat.page.unroute('**/api/embeddings')
+    chat.page.route('**/api/embeddings', answer)
+    return held
+
+
+def finish_embedding(route):
+    vectors = [[1, 0.2] for _ in route.request.post_data_json['input']]
+    route.fulfill(json={'model': 'embeddinggemma-2:270m', 'embeddings': vectors})
+
+
+def stop(chat):
+    chat.page.locator('#sendBtn', has_text='Stop').click()
+    chat.page.locator('#statusText', has_text='Stopped').wait_for(timeout=2000)
+
+
+def test_stop_works_while_the_question_is_looked_up(open_chat):
+    chat = open_chat('ok:1')
+    fake_embeddings(chat)
+    add_document(chat)
+    held = hold_embeddings(chat)
+    before = len(received('CHAT'))
+    chat.ask('what is the rate')
+    chat.page.wait_for_timeout(300)
+    assert len(held) == 1
+    stop(chat)
+    assert len(received('CHAT')) == before, 'asked the model after the stop'
+    assert chat.page.locator('.toast', has_text='Answering without').count() == 0
+
+    fake_embeddings(chat)
+    chat.ask_and_wait('once more')
+    assert 'complete' in chat.answers()[-1]
+
+
+def test_stop_works_while_the_model_searches(open_chat):
+    chat = open_chat('tool:1')
+    fake_embeddings(chat)
+    add_document(chat)
+    held = hold_embeddings(chat, answer_first=1)
+    before = len(received('CHAT'))
+    chat.ask('what is the rate')
+    chat.page.wait_for_timeout(900)
+    assert len(held) == 1
+    stop(chat)
+    assert len(received('CHAT')) == before + 1
+
+
+def test_file_cannot_be_removed_while_files_are_indexed(open_chat):
+    chat = open_chat('ok:1')
+    fake_embeddings(chat)
+    add_document(chat)
+    held = hold_embeddings(chat)
+    chat.page.locator('input[type=file][multiple]').set_input_files(
+        {'name': 'rates.txt', 'mimeType': 'text/plain', 'buffer': RATES.encode()}
+    )
+    chat.page.locator('#statusText', has_text='Embedding rates.txt').wait_for()
+    chat.page.locator('[aria-label="RAG Settings"]').click()
+    remove = chat.page.get_by_label('Remove embeddings for rates.txt')
+    assert remove.is_disabled()
+
+    finish_embedding(held[0])
+    chat.page.locator('.toast', has_text='Embedded').last.wait_for()
+    remove.click()
+    chat.page.locator('#confirmModal .btn-danger').click()
+    chat.page.get_by_text('No embedded documents yet').wait_for()
+
+
+def test_model_is_told_why_a_file_is_not_searched(open_chat):
+    chat = open_chat('ok:1')
+    fake_embeddings(chat)
+    add_document(chat)
+    results = chat.page.evaluate("""
+        async () => {
+            const { useRag } = await import('/src/composables/useRag.js')
+            const rag = useRag()
+            rag.sources.value = ['rates.txt', 'old.txt', 'off.txt']
+            rag.enabledSources.value = ['rates.txt', 'old.txt']
+            rag.outdatedSources.value = ['old.txt']
+            const ask = (...sources) => rag.searchDocuments({ query: 'alpha', sources })
+            return [await ask('old.txt'), await ask('off.txt'), await ask('rates.txt', 'old.txt'),
+                await ask('typo.txt')]
+        }
+    """)
+    old, off, both, typo = results
+    assert 'press Re-index' in old['note'] and old['found'] == 0
+    assert 'unticked' in off['note']
+    assert both['found'] and 'press Re-index' in both['note']
+    assert 'Retry with an exact name' in typo['note']
+    assert all(r.get('available_sources', ['rates.txt']) == ['rates.txt'] for r in results)
 
 
 # An index and settings as the app stored them when OpenAI made the embeddings.

@@ -1,10 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 
 import embeddings from '../../server/services/embeddingService.js'
 
-const send = async (body) => {
-    const res = {
+const makeRes = () =>
+    Object.assign(new EventEmitter(), {
         code: 200,
         status(code) {
             this.code = code
@@ -13,7 +14,9 @@ const send = async (body) => {
         json(data) {
             this.data = data
         },
-    }
+    })
+
+const send = async (body, res = makeRes()) => {
     await embeddings.createEmbeddings({ body }, res)
     return res
 }
@@ -33,6 +36,8 @@ test('text is embedded by the local Ollama on the CPU, with the prompts the mode
     assert.deepEqual(reply.data, { model: 'embeddinggemma-2:270m', embeddings: [[1, 0]] })
     assert.match(sent[0].url, /^http:\/\/127\.0\.0\.1:11434\/api\/embed$/)
     assert.equal(sent[0].body.options.num_gpu, 0)
+    // Only a question may be cut short.
+    assert.deepEqual(sent.map(({ body }) => body.truncate), [true, false, false])
     assert.deepEqual(sent.map(({ body }) => body.input), [
         ['task: search result | query: What is it?'],
         ['title: a b.txt | text: Alpha', 'title: a b.txt | text: Beta'],
@@ -53,6 +58,29 @@ test('failures say what to do about them', async (t) => {
     assert.match(await failure(() => new Response('', { status: 404 })), /ollama pull embeddinggemma-2:270m/)
     assert.match(await failure(() => Promise.reject(new TypeError('fetch failed'))), /Cannot reach Ollama/)
     assert.match(await failure(() => Response.json({ embeddings: [] })), /Unexpected/)
+})
+
+test('a passage that is too long is an error, not half an index', async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    t.mock.method(globalThis, 'fetch', async () =>
+        Response.json({ error: 'the input length exceeds the context length' }, { status: 400 }))
+
+    const { code, data } = await send({ input: ['x'], kind: 'document' })
+    assert.equal(code, 502)
+    assert.match(data.error, /too long.*Chunk Size/)
+})
+
+test('embedding ends when the browser stops waiting', async (t) => {
+    t.mock.method(globalThis, 'fetch', (url, { signal }) =>
+        new Promise((resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason))
+        }))
+
+    const res = makeRes()
+    const sending = send({ input: ['x'], kind: 'query' }, res)
+    res.emit('close')
+    await sending
+    assert.equal(res.data, undefined)
 })
 
 test('malformed embedding requests never reach Ollama', async (t) => {

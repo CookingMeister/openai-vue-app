@@ -56,10 +56,14 @@ const clampNum = (v, min, max, fallback) => {
     return Math.min(max, Math.max(min, n))
 }
 
+// With the overlap and the prompt around it, a chunk still has to fit the 8,192
+// tokens the embedding model reads.
+export const MAX_CHUNK_TOKENS = 6000
+
 export const normalizeRagSettings = (raw = {}) => ({
     topK: clampInt(raw.topK, 1, 32, DEFAULT_RAG_SETTINGS.topK),
     minSim: clampNum(raw.minSim, 0, 1, DEFAULT_RAG_SETTINGS.minSim),
-    chunkingTokens: clampInt(raw.chunkingTokens, 200, 8192, DEFAULT_RAG_SETTINGS.chunkingTokens),
+    chunkingTokens: clampInt(raw.chunkingTokens, 200, MAX_CHUNK_TOKENS, DEFAULT_RAG_SETTINGS.chunkingTokens),
     budgetTokens: clampInt(raw.budgetTokens, 1000, 20000, DEFAULT_RAG_SETTINGS.budgetTokens),
     overlapTokens: clampInt(raw.overlapTokens, 0, 1024, DEFAULT_RAG_SETTINGS.overlapTokens),
     minSnippetTokens: clampInt(raw.minSnippetTokens, 50, 1000, DEFAULT_RAG_SETTINGS.minSnippetTokens),
@@ -130,11 +134,12 @@ const readStoredEnabledSources = () => {
 // --- embeddings API ---
 
 // A question and a passage are embedded differently, which is what `kind` says.
-const fetchEmbeddings = async (texts, { kind, title }) => {
+const fetchEmbeddings = async (texts, { kind, title, signal }) => {
     const res = await fetch('/api/embeddings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ input: texts, kind, title }),
+        signal,
     })
 
     if (!res.ok) {
@@ -289,7 +294,11 @@ export const useRag = () => {
                 const chunks = await getAllEmbeddings({ sources: [name] })
                 chunks.sort((a, b) => a.metadata.chunkIndex - b.metadata.chunkIndex)
 
-                await indexChunks(chunks, name)
+                try {
+                    await indexChunks(chunks, name)
+                } catch (err) {
+                    throw new Error(`${name}: ${err.message}`)
+                }
             }
 
             return names.length
@@ -298,12 +307,20 @@ export const useRag = () => {
         }
     }
 
+    // Indexing saves what it holds when it ends, which would bring back anything
+    // deleted in the meantime.
+    const requireIdle = () => {
+        if (busy.value) throw new Error('Wait until indexing has finished.')
+    }
+
     const removeSource = async (name) => {
+        requireIdle()
         await deleteEmbeddingsForSource(name)
         await refreshSources()
     }
 
     const clearEmbeddings = async () => {
+        requireIdle()
         const count = await clearAllEmbeddings()
         await refreshSources()
         return count
@@ -334,6 +351,7 @@ export const useRag = () => {
             // Citations the model already has from this turn. Numbering carries
             // on from them, so [1] never means two different passages.
             known = [],
+            signal,
         } = options
 
         // An explicit empty list means "search nothing", not "search everything".
@@ -353,7 +371,7 @@ export const useRag = () => {
             ? Math.max(maxChunksPerSource, Math.floor(topK / requestedSources.length))
             : maxChunksPerSource
 
-        const [queryEmbedding] = await fetchEmbeddings([query], { kind: 'query' })
+        const [queryEmbedding] = await fetchEmbeddings([query], { kind: 'query', signal })
 
         // Score into a compact {row, similarity} list. Copying every stored
         // record just to hang a score off it allocates one object per chunk per
@@ -440,8 +458,10 @@ export const useRag = () => {
 
             return result
         } catch (err) {
-            console.warn('RAG retrieval failed, continuing without embeddings:', err)
             lastResolvedRagTokens.value = 0
+            if (options.signal?.aborted) return { context: '', citations: [] }
+
+            console.warn('RAG retrieval failed, continuing without embeddings:', err)
 
             return { context: '', citations: [], error: err.message }
         }
@@ -454,14 +474,13 @@ export const useRag = () => {
     // matters: each needs a different instruction, or the model either retries
     // forever or gives up when it should retry.
     const resolveSearchableSources = (requested) => {
-        const available = sources.value
         const enabled = searchableSources.value
 
-        if (!available.length) return { reason: 'none-embedded', available, sources: [] }
-        if (!enabled.length) return { reason: 'all-disabled', available, sources: [] }
+        if (!sources.value.length) return { reason: 'none-embedded', sources: [] }
+        if (!enabled.length) return { reason: 'all-disabled', sources: [] }
 
         if (!Array.isArray(requested) || requested.length === 0) {
-            return { reason: 'ok', available, sources: enabled }
+            return { reason: 'ok', sources: enabled }
         }
 
         const lookup = new Map(enabled.map((name) => [name.toLowerCase(), name]))
@@ -483,23 +502,52 @@ export const useRag = () => {
                 }),
             )
 
-            return { reason: 'no-match', available, sources: [], unmatched, suggestions }
+            return { reason: 'no-match', sources: [], unmatched, suggestions }
         }
 
-        return { reason: 'ok', available, sources: matched }
+        return { reason: 'ok', sources: matched, unmatched }
+    }
+
+    // Files that exist but are left out of searches. The model cannot change that,
+    // so it has to pass it on rather than try again.
+    const explainUnsearchable = (names = []) => {
+        const listed = (group) =>
+            names
+                .map((n) => String(n || '').toLowerCase())
+                .flatMap((n) => group.filter((name) => name.toLowerCase() === n))
+                .map((name) => `"${name}"`)
+                .join(', ')
+
+        const outdated = listed(outdatedSources.value)
+        const unticked = listed(
+            sources.value.filter(
+                (name) =>
+                    !enabledSources.value.includes(name) && !outdatedSources.value.includes(name),
+            ),
+        )
+
+        return [
+            outdated &&
+                `${outdated} cannot be searched until re-indexed. Tell the user to press Re-index below the message box.`,
+            unticked &&
+                `${unticked} is unticked in the user's RAG Settings. Tell them to tick it there if they want it searched.`,
+        ]
+            .filter(Boolean)
+            .join(' ')
     }
 
     // `known` is the turn's citations so far and `maxTokens` what its context
     // still has room for.
     const searchDocuments = async (
         { query, sources: requested, top_k: topK } = {},
-        { known = [], maxTokens = Infinity } = {},
+        { known = [], maxTokens = Infinity, signal } = {},
     ) => {
         const text = typeof query === 'string' ? query.trim() : ''
 
         if (!text) return { ok: false, error: 'A non-empty query is required.' }
 
         const resolved = resolveSearchableSources(requested)
+        const unsearchable = explainUnsearchable(resolved.unmatched)
 
         if (resolved.reason === 'none-embedded') {
             return {
@@ -519,6 +567,16 @@ export const useRag = () => {
             }
         }
 
+        if (resolved.reason === 'no-match' && unsearchable) {
+            return {
+                ok: true,
+                found: 0,
+                snippets: [],
+                available_sources: searchableSources.value,
+                note: `The search did not run. ${unsearchable}`,
+            }
+        }
+
         if (resolved.reason === 'no-match') {
             const named = resolved.unmatched.map((n) => `"${n}"`).join(', ')
             const hint = resolved.suggestions.length
@@ -529,7 +587,7 @@ export const useRag = () => {
                 ok: true,
                 found: 0,
                 snippets: [],
-                available_sources: resolved.available,
+                available_sources: searchableSources.value,
                 unmatched_sources: resolved.unmatched,
                 did_you_mean: resolved.suggestions,
                 note: `The search did not run because no embedded document is named ${named}.${hint} Document search itself is working and enabled. Retry with an exact name from available_sources, or omit sources to search all of them.`,
@@ -546,6 +604,7 @@ export const useRag = () => {
             sources: resolved.sources,
             budgetTokens: Math.min(settings.budgetTokens, 6000, maxTokens),
             known,
+            signal,
         })
 
         if (!result.citations.length) {
@@ -553,8 +612,8 @@ export const useRag = () => {
                 ok: true,
                 found: 0,
                 snippets: [],
-                available_sources: resolved.available,
-                note: `Nothing in the enabled documents matched "${text}" above the similarity threshold. The search itself worked. Try different wording once; if that also returns nothing, say the documents do not appear to cover it.`,
+                available_sources: searchableSources.value,
+                note: `Nothing in the enabled documents matched "${text}" above the similarity threshold. The search itself worked. Try different wording once; if that also returns nothing, say the documents do not appear to cover it. ${unsearchable}`.trim(),
             }
         }
 
@@ -563,6 +622,7 @@ export const useRag = () => {
             found: result.citations.length,
             snippets: result.citations,
             context: result.context,
+            ...(unsearchable ? { note: unsearchable } : {}),
         }
     }
 

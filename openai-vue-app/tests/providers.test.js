@@ -7,7 +7,7 @@ import { useChatStream } from '../src/composables/useChatStream.js'
 import registry from '../../server/services/modelService.js'
 import chat from '../../server/services/chatService.js'
 import title from '../../server/services/titleService.js'
-import { discover, generationOptions, inspectModel, readRunning } from '../../server/services/ollama.js'
+import { discover, generationOptions, inspectModel, loadModel, readRunning } from '../../server/services/ollama.js'
 
 // No HTTP listeners or network: route both sides of fetch in memory.
 function sink() {
@@ -177,6 +177,31 @@ test('load state follows the server and an unloaded model keeps its context', as
     assert.equal(unknown.code, 400)
 })
 
+test('loading a model reveals the context it gets', async t => {
+    const sent = []
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+        sent.push([url, init.body && JSON.parse(init.body)])
+        return url.endsWith('/api/ps')
+            ? Response.json({ models: [{ name: 'fresh:1', context_length: 262144 }] })
+            : Response.json({ done: true, done_reason: 'load' })
+    })
+
+    const res = sink()
+    await loadModel({ params: { provider: 'local' }, body: { model: 'fresh:1' } }, res)
+    assert.match(sent[0][0], /\/api\/generate$/)
+    assert.deepEqual(sent[0][1], { model: 'fresh:1', stream: false })
+
+    const before = withRunning({ key: 'fresh:1' }, 'local', null)
+    const after = withRunning(before, 'local', res.data.running)
+    assert.deepEqual([before.contextIsGuess, before.contextWindow], [true, 4096])
+    assert.deepEqual([after.contextIsGuess, after.contextWindow], [false, 262144])
+    assert.equal(withDetails({ key: 'other:1' }, { configuredContext: 8192 }).contextIsGuess, false)
+
+    const invalid = sink()
+    await loadModel({ params: { provider: 'local' }, body: {} }, invalid)
+    assert.equal(invalid.code, 400)
+})
+
 test('small contexts retain history and short prompts do not inflate the estimate', () => {
     const budget = getHistoryTokenBudget({ contextWindow: 4096, reservedOutput: 1024, systemPromptTokens: 900 })
     assert.ok(budget > 1000)
@@ -272,6 +297,19 @@ test('thinking-only second turn reports the stop reason and retries only on requ
     assert.equal(retry.stats.outputLimit, 1024)
     assert.equal(sent[1].think, false)
     assert.deepEqual(sent[1].messages, sent[0].messages)
+})
+
+test('running out of memory is named, while loading and halfway through', async t => {
+    const error = 'an error was encountered while running the model: CUDA error: out of memory'
+    for (const reply of [
+        () => new Response(JSON.stringify({ error })),
+        () => Response.json({ error }, { status: 500 }),
+    ]) {
+        t.mock.method(globalThis, 'fetch', async () => reply())
+        const res = sink()
+        await chat.streamChatCompletion({ body: { ...selection, input } }, res)
+        assert.match(res.text + JSON.stringify(res.data ?? ''), /ran out of memory/)
+    }
 })
 
 test('truncated streams signal a failure instead of silently completing', async t => {

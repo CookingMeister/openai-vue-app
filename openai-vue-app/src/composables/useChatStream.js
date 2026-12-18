@@ -180,6 +180,9 @@ export const useChatStream = () => {
                 recordRound(parsed.response, state)
                 state.responseId = parsed.response?.id || null
                 state.toolMessage = parsed.response?.toolMessage || null
+                state.webSearches += (parsed.response?.output || []).filter(
+                    (item) => item?.type === 'web_search_call',
+                ).length
 
                 // A tool round ends with the calls the model wants run. They
                 // are executed by the caller (the document index lives in this
@@ -219,6 +222,11 @@ export const useChatStream = () => {
         onDelta = null,
         onToolCall = null,
         onProviderStatus = null,
+        // Gets the model's own message of each tool round, which is sent back
+        // with the results. Returning false ends the searching.
+        onToolRound = null,
+        // For a stop that came before there was anything to stop here.
+        signal = null,
     }) => {
         const state = {
             text: '',
@@ -226,6 +234,7 @@ export const useChatStream = () => {
             completed: false,
             onProviderStatus,
             functionCalls: [],
+            webSearches: 0,
             toolMessage: null,
             roundStartedAt: Date.now(),
             stats: createEmptyStats(),
@@ -244,15 +253,19 @@ export const useChatStream = () => {
         let previousResponseId = null
         const toolMessages = []
         let toolRounds = 0
+        let searchingEnded = false
 
         try {
+            signal?.throwIfAborted()
+
             for (;;) {
                 state.functionCalls = []
                 state.completed = false
 
-                // Out of rounds: without its tools the model has to answer from
-                // what it has already found.
-                const outOfRounds = toolMessages.length > 0 && toolRounds >= MAX_TOOL_ROUNDS
+                // Out of rounds or room: without its tools the model has to
+                // answer from what it has already found.
+                const mustAnswer =
+                    toolMessages.length > 0 && (searchingEnded || toolRounds >= MAX_TOOL_ROUNDS)
 
                 const res = await fetch('/api/chat', {
                     method: 'POST',
@@ -264,8 +277,8 @@ export const useChatStream = () => {
                         ollamaBudget,
                         think,
                         reasoning,
-                        useWebSearch: useWebSearch && !outOfRounds,
-                        enableDocumentSearch: enableDocumentSearch && !outOfRounds,
+                        useWebSearch: useWebSearch && !mustAnswer,
+                        enableDocumentSearch: enableDocumentSearch && !mustAnswer,
                         toolMessages: toolMessages.length ? toolMessages : undefined,
                         // Only on the first round: a continuation carries just the
                         // tool output, and the model already holds the context.
@@ -333,12 +346,16 @@ export const useChatStream = () => {
                         text: state.text,
                         stats: state.stats,
                         responseId: state.responseId,
+                        webSearches: state.webSearches,
                         toolRounds,
                         aborted: false,
                     }
                 }
 
                 toolRounds += 1
+                if (state.toolMessage && onToolRound?.(state.toolMessage) === false) {
+                    searchingEnded = true
+                }
 
                 // Every call is answered, including ones that throw: a
                 // function_call without its output is a malformed round and the
@@ -387,6 +404,7 @@ export const useChatStream = () => {
                     text: state.text,
                     stats: state.stats,
                     responseId: state.responseId,
+                    webSearches: state.webSearches,
                     toolRounds,
                     aborted: true,
                 }

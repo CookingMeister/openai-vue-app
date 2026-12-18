@@ -148,6 +148,26 @@ test('a model that keeps searching has to answer in the end', async (t) => {
     assert.equal(result.text, 'Enough.')
 })
 
+test('a model has to answer once its own words have used up the room', async (t) => {
+    const rounds = []
+    const { requests, searches } = await run(
+        t,
+        (body) => body.tools
+            ? [{ message: { thinking: 'hm', content: '', tool_calls: [CALL] } }, FINAL]
+            : [{ message: { content: 'Done' } }, FINAL],
+        {
+            onToolRound: (message) => {
+                rounds.push(message)
+                return rounds.length < 2
+            },
+        },
+    )
+
+    assert.equal(rounds[0].thinking, 'hm')
+    assert.equal(searches.length, 2)
+    assert.deepEqual(requests.map((r) => !!r.tools), [true, true, false])
+})
+
 test('without document search no tool is offered', async (t) => {
     const { requests } = await run(t, () => [{ message: { content: 'Hi' } }, FINAL], {
         enableDocumentSearch: false,
