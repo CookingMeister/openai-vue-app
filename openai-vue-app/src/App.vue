@@ -364,6 +364,7 @@
                                             </button>
                                             <button v-if="msg.stats" type="button" class="msg-action"
                                                 data-stats-trigger v-bs-tooltip="{ title: 'Response stats', placement: 'bottom' }" aria-label="Response stats"
+                                                :aria-expanded="String(openStatsFor === msg.id)"
                                                 @click.stop="toggleStats(msg, $event.currentTarget)">
                                                 <i class="bi bi-info-circle"></i>
                                             </button>
@@ -4279,6 +4280,11 @@ pre[class*="language-"] {
 
 .pill-icon .bi-image {
     font-size: 1.25rem;
+}
+
+.modal {
+    /* Bootstrap's light theme would draw the lines inside almost white. */
+    --bs-border-color: var(--border-color);
 }
 
 .modal .modal-content {
