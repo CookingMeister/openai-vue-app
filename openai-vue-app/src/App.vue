@@ -368,7 +368,7 @@
                                             </button>
                                             <button v-if="msg.stats" type="button" class="msg-action"
                                                 data-stats-trigger v-bs-tooltip="{ title: 'Response stats', placement: 'bottom' }" aria-label="Response stats"
-                                                @click.stop="toggleStats(msg)">
+                                                @click.stop="toggleStats(msg, $event.currentTarget)">
                                                 <i class="bi bi-info-circle"></i>
                                             </button>
                                             <!-- A rendered picture has no text to copy, and the button
@@ -390,7 +390,8 @@
                                                 Retry without thinking
                                             </button>
                                             <SurfacePopover v-if="openStatsFor === msg.id && msg.stats"
-                                                class="stats-popover">
+                                                :class="['stats-popover', statsPlacement.below ? 'below' : '']"
+                                                :style="{ maxHeight: `${statsPlacement.maxHeight}px` }">
                                                 <div class="ui-surface-pop-title">Response stats</div>
                                                 <template v-for="(group, gi) in statsRows(msg.stats)" :key="gi">
                                                     <div v-if="gi" class="ui-surface-pop-divider"></div>
@@ -811,6 +812,7 @@ import { markdownToHtml, finalizeMarkdown, escapeHtml } from '@/utils/markdown.j
 import { highlightElement } from '@/utils/prism.js'
 import { renderStreamingMarkdown, resetStreamingRender } from '@/utils/streamingMarkdown.js'
 import { messageCopyText, writeClipboard } from '@/utils/clipboard.js'
+import { statsRows } from '@/utils/responseStats.js'
 import { base64ToBlob, toImageFileName, clickDownloadLink, IMAGE_MIME } from '@/utils/image.js'
 
 import { thinkingLabel, useModels } from '@/composables/useModels.js'
@@ -1828,6 +1830,8 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         reportFailure(botMsg, e)
         botMsg.retryWithoutThinking = e.retryWithoutThinking === true
         botMsg.failedModel = modelId
+        // Thinking that used up the whole limit still took time and tokens.
+        botMsg.stats = e.stats || null
         botMsg.streaming = false
 
         await persistCurrentConversation()
@@ -2382,50 +2386,31 @@ async function onSendOrStop() {
 
 // --- Response stats ---
 
-const toggleStats = (msg) => {
-    openStatsFor.value = openStatsFor.value === msg.id ? null : msg.id
+// The chat area clips whatever leaves it, so the popover opens on the side of
+// its button with more room and scrolls if even that is too short.
+const STATS_POPOVER_GAP = 22
+const statsPlacement = ref({ below: false, maxHeight: 0 })
+
+const placeStats = (trigger) => {
+    const area = chatContainer.value.getBoundingClientRect()
+    const button = trigger.getBoundingClientRect()
+    const above = button.top - area.top
+    const below = area.bottom - button.bottom
+
+    statsPlacement.value = {
+        below: below > above,
+        maxHeight: Math.floor(Math.max(above, below) - STATS_POPOVER_GAP),
+    }
 }
 
-// Three groups, separated by a rule. Rows that would read as zero are left out
-// entirely rather than shown as "0", which says nothing.
-const statsRows = (stats) => {
-    if (!stats) return []
-
-    const row = (label, value, muted = false) => ({ label, value, muted })
-
-    const identity = [row('Model', (stats.model || '\u2014').replace('gpt-', 'GPT-'))]
-    if (stats.rounds > 1) identity.push(row('API rounds', stats.rounds.toLocaleString(), true))
-
-    const tokens = [
-        row('Input tokens', (stats.inputTokens || 0).toLocaleString()),
-        row('Output tokens', (stats.outputTokens || 0).toLocaleString()),
-    ]
-    if (stats.cachedTokens) tokens.push(row('Cached tokens', stats.cachedTokens.toLocaleString(), true))
-    if (stats.reasoningTokens)
-        tokens.push(row('Reasoning tokens', stats.reasoningTokens.toLocaleString(), true))
-
-    const totals = [
-        row('Total tokens', ((stats.inputTokens || 0) + (stats.outputTokens || 0)).toLocaleString()),
-    ]
-
-    const elapsed =
-        stats.startTime && stats.completedAt
-            ? (stats.completedAt - stats.startTime) / 1000
-            : null
-
-    if (elapsed !== null) totals.push(row('Time to complete', `${elapsed.toFixed(1)}s`))
-    if (stats.genMs && stats.rounds > 1)
-        totals.push(row('Generating', `${(stats.genMs / 1000).toFixed(1)}s`, true))
-
-    // Generation speed, so divide by model time rather than wall clock --
-    // otherwise tool execution between rounds counts against the rate. Stats
-    // without genMs fall back to wall clock.
-    const genSecs = stats.genMs ? stats.genMs / 1000 : elapsed
-    if (genSecs && stats.outputTokens) {
-        totals.push(row('Tokens / sec', (stats.outputTokens / genSecs).toFixed(1)))
+const toggleStats = (msg, trigger) => {
+    if (openStatsFor.value === msg.id) {
+        openStatsFor.value = null
+        return
     }
 
-    return [identity, tokens, totals]
+    placeStats(trigger)
+    openStatsFor.value = msg.id
 }
 
 // --- Code Block Enhancement (Prism + Copy) ---
@@ -3847,8 +3832,15 @@ main.flex-fill,
     position: absolute;
     left: 0;
     bottom: calc(100% + 6px);
-    z-index: 20;
+    /* Over the timestamp, which shows on hover at 1000. */
+    z-index: 1001;
     margin-bottom: 0;
+    overflow-y: auto;
+}
+
+.stats-popover.below {
+    top: calc(100% + 6px);
+    bottom: auto;
 }
 
 /*************************************************************

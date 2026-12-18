@@ -253,6 +253,33 @@ async function* readParts(body) {
     if (buffer.trim()) yield JSON.parse(buffer)
 }
 
+const toMs = (ns) => (Number.isFinite(ns) && ns > 0 ? Math.round(ns / 1e4) / 100 : null)
+
+// The closing message's counters, in the shape the client reads for OpenAI plus
+// Ollama's own timings, which are nanoseconds. Any of them can be missing.
+//
+// prompt_eval_count includes tokens reused from the cache, but the duration
+// covers only the rest. So the number actually read is given only by servers
+// that also report the cached part; without it a prompt speed would be wrong.
+const usageReport = (part) => {
+    const cached = part.prompt_eval_cached_count
+    const hasCached = Number.isInteger(cached)
+
+    return {
+        usage: {
+            input_tokens: part.prompt_eval_count,
+            output_tokens: part.eval_count,
+            ...(hasCached ? { input_tokens_details: { cached_tokens: cached } } : {}),
+        },
+        timing: {
+            loadMs: toMs(part.load_duration),
+            promptMs: toMs(part.prompt_eval_duration),
+            promptTokens: hasCached ? Math.max(0, (part.prompt_eval_count || 0) - cached) : null,
+            outputMs: toMs(part.eval_duration),
+        },
+    }
+}
+
 // Why a generation ended without any answer text, in terms the user can act on.
 const describeEmptyAnswer = (part, { sawThinking, options }) => {
     const reason = DONE_REASONS.includes(part.done_reason) ? part.done_reason : 'unknown'
@@ -351,16 +378,18 @@ export const streamOllama = async (res, provider, model, messages, options, thin
                         model,
                         truncated: part.done_reason === 'length',
                         outputLimit: options?.num_predict,
-                        usage: {
-                            input_tokens: part.prompt_eval_count,
-                            output_tokens: part.eval_count,
-                        },
+                        ...usageReport(part),
                     },
                 })
             } else {
                 const error = describeEmptyAnswer(part, { sawThinking, options })
                 console.warn(`[Ollama:${provider}] ${error}`)
-                emit({ type: 'provider.error', error, retryWithoutThinking: think !== false })
+                emit({
+                    type: 'provider.error',
+                    error,
+                    retryWithoutThinking: think !== false,
+                    response: { model, ...usageReport(part) },
+                })
             }
 
             res.end()

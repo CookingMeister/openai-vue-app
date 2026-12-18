@@ -15,7 +15,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 - Streaming responses rendered incrementally as markdown, with syntax-highlighted code blocks (Prism grammars fetched on demand) and a copy button per block
 - Model registry — o3 through the GPT-6.2 family — with per-model reasoning effort remembered across sessions
 - Web search, run as a server-declared tool when you switch it on
-- Per-response stats: token counts, cached and reasoning tokens, elapsed time, tokens/sec
+- Per-response stats: token counts, cached and reasoning tokens, time to first text, elapsed time, tokens/sec. Ollama replies add model load, prompt reading and generation time as measured by the server; prompt speed appears when the server reports how much of the prompt came from its cache
 - A live context estimate for the next request, broken down by history, draft, documents and RAG
 - Regenerate, edit-and-resend, copy, and delete on any exchange
 

@@ -10,10 +10,11 @@ const isAbortLike = (err) =>
 // Failures that arrive inside a stream that began with a 200: provider.error is
 // our own proxy's, the rest are OpenAI's. Running out of output tokens is not
 // among them -- that leaves a usable answer, flagged as truncated.
-const throwIfFailed = (event) => {
+const throwIfFailed = (event, state) => {
     if (event.type === 'provider.error') {
         const error = new Error(event.error)
         error.retryWithoutThinking = event.retryWithoutThinking === true
+        error.stats = state.stats.rounds ? state.stats : null
         throw error
     }
 
@@ -42,9 +43,44 @@ export const createEmptyStats = () => ({
     genMs: 0,
     model: '',
     firstRoundInput: 0,
+    firstTextMs: 0,
+    timing: null,
     startTime: 0,
     completedAt: 0,
 })
+
+// Adds one round's usage to the running totals. A tool loop bills every round
+// separately, so these add up rather than overwrite.
+const recordRound = (response, state) => {
+    const usage = response?.usage
+    const stats = state.stats
+
+    if (usage) {
+        // The prompt estimator only ever sizes the first request, so keep that
+        // round's input separate for calibration.
+        if (!stats.rounds) stats.firstRoundInput = usage.input_tokens ?? 0
+
+        stats.inputTokens += usage.input_tokens ?? 0
+        stats.outputTokens += usage.output_tokens ?? 0
+        stats.cachedTokens += usage.input_tokens_details?.cached_tokens ?? 0
+        stats.reasoningTokens += usage.output_tokens_details?.reasoning_tokens ?? 0
+        stats.rounds += 1
+    }
+
+    // Model time for this round. Not measured from the first token: reasoning
+    // tokens are billed as output but are produced before any delta arrives, so
+    // skipping that window would divide reasoning-inclusive output by
+    // non-reasoning time.
+    if (state.roundStartedAt) {
+        stats.genMs += Date.now() - state.roundStartedAt
+        state.roundStartedAt = Date.now()
+    }
+
+    // Ollama's own measurements. It answers in a single round.
+    stats.timing = response?.timing ?? null
+    stats.model = response?.model ?? stats.model
+    stats.completedAt = Date.now()
+}
 
 export const useChatStream = () => {
     const isStreaming = ref(false)
@@ -99,16 +135,23 @@ export const useChatStream = () => {
                 continue
             }
 
-            throwIfFailed(parsed)
+            // A failure can still carry what the attempt used.
+            if (parsed.type === 'provider.error' && parsed.response) {
+                recordRound(parsed.response, state)
+            }
+
+            throwIfFailed(parsed, state)
 
             if (parsed.type === 'response.output_text.delta' && parsed.delta) {
                 state.text += parsed.delta
+                if (!state.stats.firstTextMs && state.text.trim()) {
+                    state.stats.firstTextMs = Date.now() - state.stats.startTime
+                }
                 onDelta?.(state.text, parsed.delta)
                 continue
             }
 
             if (parsed.type === 'response.completed' || parsed.type === 'response.incomplete') {
-                const usage = parsed.response?.usage
                 const stats = state.stats
 
                 state.completed = true
@@ -119,32 +162,7 @@ export const useChatStream = () => {
                         parsed.response.outputLimit ?? parsed.response.max_output_tokens ?? null
                 }
 
-                if (usage) {
-                    // The prompt estimator only ever sizes the first request,
-                    // so keep that round's input separate for calibration.
-                    if (!stats.rounds) {
-                        stats.firstRoundInput = usage.input_tokens ?? 0
-                    }
-
-                    stats.inputTokens += usage.input_tokens ?? 0
-                    stats.outputTokens += usage.output_tokens ?? 0
-                    stats.cachedTokens += usage.input_tokens_details?.cached_tokens ?? 0
-                    stats.reasoningTokens += usage.output_tokens_details?.reasoning_tokens ?? 0
-                    stats.rounds += 1
-                }
-
-                // Model time for this round. Not measured from the first token:
-                // reasoning tokens are billed as output but are produced before
-                // any delta arrives, so skipping that window would divide
-                // reasoning-inclusive output by non-reasoning time.
-                if (state.roundStartedAt) {
-                    stats.genMs += Date.now() - state.roundStartedAt
-                    state.roundStartedAt = Date.now()
-                }
-
-                stats.model = parsed.response?.model ?? stats.model
-                stats.completedAt = Date.now()
-
+                recordRound(parsed.response, state)
                 state.responseId = parsed.response?.id || null
 
                 // A tool round ends with the calls the model wants run. They
