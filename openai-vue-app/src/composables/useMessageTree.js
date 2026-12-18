@@ -215,6 +215,7 @@ export const serializeTree = () => ({
         ...(node.stats ? { stats: node.stats } : {}),
         // Without them an answer's [1] would point at nothing after a reload.
         ...(node.citations?.length ? { citations: node.citations.map((c) => ({ ...c })) } : {}),
+        ...(node.webSearch ? { webSearch: node.webSearch } : {}),
         ...(node.errorText ? { errorText: node.errorText } : {}),
         // What the buttons under a failed answer depend on.
         ...(node.retryWithoutThinking ? { retryWithoutThinking: true } : {}),

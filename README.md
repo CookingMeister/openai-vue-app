@@ -133,7 +133,7 @@ Ollama has no web search of its own, so the app uses [Exa](https://exa.ai). It n
 EXA_API_KEY=...
 ```
 
-Pick **Web Search** from the **+** menu. It is off until you do, and switches off again when you change provider. The model decides when to call `web_search`, and can open a result with `read_web_page`. It must be a model that can use tools; otherwise you get an error rather than an answer that quietly skipped the search.
+Pick **Web Search** from the **+** menu. It is off until you do, and switches off again when you change provider. The model is told to search before it answers, but the decision is its own; a line under each answer says whether it did. It can open a result with `read_web_page`. It must be a model that can use tools; otherwise you get an error rather than an answer that quietly skipped the search.
 
 - **Limits.** One question can make at most 8 searches and page reads. With a key, the server logs the price of each request, but never what was searched for.
 - **Context.** Results and pages are cut to what fits. With a 4,096-token context there is no room, and the app answers without searching and tells you so.

@@ -180,6 +180,9 @@ export const useChatStream = () => {
                 recordRound(parsed.response, state)
                 state.responseId = parsed.response?.id || null
                 state.toolMessage = parsed.response?.toolMessage || null
+                state.webSearches += (parsed.response?.output || []).filter(
+                    (item) => item?.type === 'web_search_call',
+                ).length
 
                 // A tool round ends with the calls the model wants run. They
                 // are executed by the caller (the document index lives in this
@@ -231,6 +234,7 @@ export const useChatStream = () => {
             completed: false,
             onProviderStatus,
             functionCalls: [],
+            webSearches: 0,
             toolMessage: null,
             roundStartedAt: Date.now(),
             stats: createEmptyStats(),
@@ -342,6 +346,7 @@ export const useChatStream = () => {
                         text: state.text,
                         stats: state.stats,
                         responseId: state.responseId,
+                        webSearches: state.webSearches,
                         toolRounds,
                         aborted: false,
                     }
@@ -399,6 +404,7 @@ export const useChatStream = () => {
                     text: state.text,
                     stats: state.stats,
                     responseId: state.responseId,
+                    webSearches: state.webSearches,
                     toolRounds,
                     aborted: true,
                 }

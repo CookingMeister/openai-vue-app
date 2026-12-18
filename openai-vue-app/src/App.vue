@@ -350,6 +350,10 @@
                                                 </span>
                                             </template>
                                         </div>
+                                        <div v-if="msg.webSearch" class="web-search-note small">
+                                            <i class="bi bi-globe2" aria-hidden="true"></i>
+                                            {{ WEB_SEARCH_NOTES[msg.webSearch] }}
+                                        </div>
                                         <div v-if="!msg.streaming && !msg.isWelcome && !isImagePending(msg)"
                                             class="message-actions">
                                             <fieldset v-if="branchCount(msg.id) > 1" class="branch-nav">
@@ -1730,6 +1734,14 @@ const reportFailure = (botMsg, error) => {
     showToast(message, { type: 'error' })
 }
 
+// Shown under an answer that was asked for with web search on: the model decides
+// whether to search, and its answer does not say.
+const WEB_SEARCH_NOTES = {
+    used: 'Searched the web',
+    unused: 'Web search was not used',
+    failed: 'Web search failed',
+}
+
 const PROVIDER_STAGES = {
     waiting: 'Waiting for Ollama to respond',
     connected: 'Ollama connected · waiting for first token',
@@ -1752,6 +1764,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         ollamaBudget: ollamaBudget.value,
     }
     let useWebSearch = isWebSearchMode.value
+    let webSearch = useWebSearch ? 'unused' : null
     let searchable = canSearchDocuments.value
     const sendingStatus = `Sending to ${providerLabel.value}...`
     status.value = sendingStatus
@@ -1872,11 +1885,18 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
                 .map((m) => m.content)
                 .join('\n'),
             onStatus: showStatus,
-            onSearchFailed: (reason) =>
-                showToast(`Web search failed: ${reason}`, { type: 'warning' }),
+            onSearchFailed: (reason) => {
+                if (webSearch === 'unused') webSearch = 'failed'
+                showToast(`Web search failed: ${reason}`, { type: 'warning' })
+            },
         })
-        tools.web_search = web.search
-        tools.read_web_page = web.readPage
+        const noteUse = (tool) => async (...args) => {
+            const outcome = await tool(...args)
+            if (outcome.result.ok) webSearch = 'used'
+            return outcome
+        }
+        tools.web_search = noteUse(web.search)
+        tools.read_web_page = noteUse(web.readPage)
     }
 
     preparation.value = null
@@ -1946,6 +1966,10 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
             : '<em style="color: var(--text-muted)">No response.</em>'
         botMsg.streaming = false
 
+        // OpenAI searches by itself and only reports it.
+        if (result.webSearches) webSearch = 'used'
+        // An answer that was stopped might still have got to it.
+        botMsg.webSearch = result.aborted && webSearch === 'unused' ? null : webSearch
         botMsg.stats = result.stats.rounds ? result.stats : null
         botMsg.timestamp = Date.now()
         botMsg.citations = turnCitations.length ? usedSources(turnCitations, result.text) : null
@@ -1986,6 +2010,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         reportFailure(botMsg, e)
         botMsg.retryWithoutThinking = e.retryWithoutThinking === true
         botMsg.failedModel = modelId
+        botMsg.webSearch = webSearch === 'unused' ? null : webSearch
         // Thinking that used up the whole limit still took time and tokens.
         botMsg.stats = e.stats || null
         botMsg.streaming = false
@@ -2011,6 +2036,7 @@ const appendBotPlaceholder = (parentId) =>
             timestamp: Date.now(),
             stats: null,
             citations: null,
+            webSearch: null,
             streaming: true,
         },
         parentId,
@@ -3932,6 +3958,13 @@ main.flex-fill,
     flex-wrap: wrap;
     align-items: center;
     gap: 4px 6px;
+    color: var(--text-muted);
+    font-size: 0.72rem;
+}
+
+/* Lines up with the sources above it. */
+.web-search-note {
+    margin-top: 4px;
     color: var(--text-muted);
     font-size: 0.72rem;
 }
