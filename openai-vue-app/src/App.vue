@@ -797,7 +797,7 @@
         <Teleport to="body">
         <div class="toast-container app-toasts position-fixed top-0 end-0 p-3">
             <div v-for="t in toasts" :key="t.id"
-                :class="['toast', 'align-items-center', 'border-0', 'show', 'text-bg-' + t.type]"
+                :class="['toast', 'align-items-center', 'show', 'text-bg-' + t.type]"
                 role="alert" aria-live="assertive" aria-atomic="true">
                 <div class="d-flex">
                     <div class="toast-body">{{ t.message }}</div>
@@ -2957,6 +2957,14 @@ main.flex-fill,
    cannot be clicked. */
 .app-toasts .toast {
     pointer-events: auto;
+    border: 0;
+}
+
+/* Outlined like the red buttons. Bootstrap marks its own colours !important. */
+.app-toasts .text-bg-danger {
+    border: 1px solid var(--border-danger);
+    background-color: var(--bg-secondary) !important;
+    color: var(--text-danger) !important;
 }
 
 /*************************************************************
@@ -3423,7 +3431,7 @@ main.flex-fill,
 }
 
 .dropdown-menu .dropdown-item-danger:active:not(:disabled) {
-    background-color: rgba(220, 53, 69, 0.3) !important;
+    background-color: rgba(var(--bs-danger-rgb), 0.2) !important;
     border-color: var(--bs-danger) !important;
     color: var(--bs-danger) !important;
 }
