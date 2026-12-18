@@ -98,11 +98,13 @@ Open the model menu, choose a provider to list installed models, then click a mo
 
 **Connections** (plug icon or model menu) lets you switch profiles, type a model tag offline or explicitly test the connection to list models. Opening and saving this panel never probes Ollama. URLs are read-only in the browser: the backend accepts configured profiles, not arbitrary destinations. Ollama uses `/api/tags` for discovery and `/api/chat` for streaming text and titles.
 
-Discovery also checks `/api/ps` for loaded models. Use **Inspect model** in Connections to read a single model's configured context, advertised maximum and thinking capability from `/api/show`. Save to apply the panel's results. These are snapshots: refresh after loading a model or changing its allocation. No polling or automatic probing on startup.
+Discovery also checks `/api/ps` for loaded models. Use **Inspect model** in Connections to read a single model's configured context, advertised maximum and thinking capability from `/api/show`. The result is remembered in this browser until you inspect the model again. Load state is a snapshot: refresh after loading a model or changing its allocation. No polling or automatic probing on startup.
 
 For history planning the app prefers a custom budget, then the loaded runtime context, then an inspected `num_ctx`, then a 4,096-token fallback. The advertised maximum alone never determines the budget. Automatic planning reserves up to 1,024 tokens for output and leaves Ollama's settings alone. Custom budgets are saved in this browser per profile and model. Max output sets `num_predict` for chat. Context affects history planning only unless **Request this context size from Ollama** is checked. That option sends `num_ctx` for chat and titles and may reload the model or increase memory use. Uncheck **Custom token budget** and save to reset.
 
 Ollama sends nothing until the first token exists, so loading a model, queueing behind another request and reading a long prompt all look like silence. The server waits up to 285 seconds for that first token, then treats 120 seconds without data as a stall. A whole reply may take 15 minutes.
+
+**Thinking** is set per model in the model menu and saved in this browser. *Default* sends nothing, so the model decides. Click **Check options** once to read what a model accepts: recent Ollama versions list its levels, older ones get plain on and off. This reads metadata only and does not load the model. *Off* leaves the whole output limit for the answer, though a model that cannot stop thinking uses its lowest level instead. Titles always ask for no thinking.
 
 Max output covers both thinking and answer tokens. Retrying without thinking keeps the same limit. If a reply stops early, use **Adjust token budget**, raise **Max output**, save and regenerate. Planning for an already loaded context does not require changing the server allocation limit.
 

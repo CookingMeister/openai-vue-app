@@ -3,7 +3,7 @@ import axios from 'axios'
 import { getModel, DEFAULT_MODEL_KEY, MODELS } from '../config/models.js'
 import { SYSTEM_PROMPT } from '../config/systemPrompt.js'
 import { CONTEXT_INSTRUCTIONS } from '../config/contextInstructions.js'
-import { generationOptions, streamOllama, validSelection } from './ollama.js'
+import { generationOptions, streamOllama, validSelection, validThinking } from './ollama.js'
 import { sanitizeHistoryForOpenAI } from '../utils/history.js'
 
 const RESPONSES_URL = 'https://api.openai.com/v1/responses'
@@ -211,7 +211,7 @@ const streamOllamaChat = async (req, res) => {
         modelKey,
         input,
         ollamaBudget,
-        disableThinking,
+        think,
         previousResponseId,
         useWebSearch,
         enableDocumentSearch,
@@ -232,13 +232,18 @@ const streamOllamaChat = async (req, res) => {
         return
     }
 
+    if (!validThinking(think)) {
+        res.status(400).json({ error: 'Invalid thinking setting. Choose it again in the model menu.' })
+        return
+    }
+
     // Tool-trace items are Responses API shapes that Ollama does not understand.
     const history = sanitizeHistoryForOpenAI(input).filter((m) =>
         ['user', 'assistant', 'system'].includes(m.role),
     )
     const messages = buildInput(history, { docContext, docName })
 
-    await streamOllama(res, provider, modelKey, messages, options, disableThinking === true)
+    await streamOllama(res, provider, modelKey, messages, options, think)
 }
 
 const streamChatCompletion = async (req, res) => {

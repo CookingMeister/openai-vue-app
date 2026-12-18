@@ -7,6 +7,8 @@ import { ref, computed, reactive } from 'vue'
 const REASONING_STORAGE_KEY = 'chatApp.reasoningLevels'
 const SELECTION_STORAGE_KEY = 'chatApp.providerModel'
 const BUDGET_STORAGE_PREFIX = 'chatApp.ollamaBudget'
+const DETAILS_STORAGE_PREFIX = 'chatApp.ollamaDetails'
+const THINKING_STORAGE_PREFIX = 'chatApp.ollamaThinking'
 
 // Planning figures for an Ollama model nothing is known about yet.
 export const FALLBACK_CONTEXT = 4096
@@ -68,8 +70,45 @@ const findModel = (key) =>
 
 // --- Ollama models ---
 
+// One saved value per profile and model. Kept in memory as well, so a choice
+// still holds for the session when storage is unavailable. A null entry means
+// "cleared", which has to win over whatever storage still holds.
+const createModelStore = (prefix) => {
+    const values = reactive(new Map())
+    const keyFor = (id, model) => `${prefix}:${id}:${model}`
+
+    return {
+        get(id, model) {
+            const key = keyFor(id, model)
+            if (values.has(key)) return values.get(key)
+
+            try {
+                return JSON.parse(localStorage.getItem(key))
+            } catch {
+                return null
+            }
+        },
+        set(id, model, value) {
+            const key = keyFor(id, model)
+            values.set(key, value)
+
+            try {
+                if (value === null) localStorage.removeItem(key)
+                else localStorage.setItem(key, JSON.stringify(value))
+            } catch (err) {
+                console.warn(`Failed to save ${prefix}:`, err)
+            }
+        },
+    }
+}
+
+const budgetStore = createModelStore(BUDGET_STORAGE_PREFIX)
+const detailsStore = createModelStore(DETAILS_STORAGE_PREFIX)
+const thinkingStore = createModelStore(THINKING_STORAGE_PREFIX)
+
 // Metadata is for planning only. Never send num_ctx merely because a model
-// advertises a large context, and never persist transient load state.
+// advertises a large context, and never persist transient load state. What an
+// inspection found does not change between sessions, so that part is kept.
 export const withDetails = (model, details) => {
     const contextWindow = model.runtimeContext ?? details?.configuredContext ?? FALLBACK_CONTEXT
 
@@ -82,53 +121,42 @@ export const withDetails = (model, details) => {
 }
 
 // `running` is the server's list of loaded models, or null when it is unknown.
-const toOllamaModel = (id, running, details) => {
-    const active = running?.find((m) => m.name === id)
+const toOllamaModel = (providerId, tag, running) => {
+    const active = running?.find((m) => m.name === tag)
 
     return withDetails(
         {
-            key: id,
-            id,
-            label: id,
+            key: tag,
+            id: tag,
+            label: tag,
             loaded: running ? !!active : null,
             runtimeContext: active?.contextWindow ?? null,
         },
-        details,
+        detailsStore.get(providerId, tag),
     )
 }
 
-// Saved per profile and model. A null entry means the budget was cleared this
-// session, which has to win over whatever storage still holds.
-const budgets = reactive(new Map())
-const budgetKey = (id, model) => `${BUDGET_STORAGE_PREFIX}:${id}:${model}`
-
 const savedBudget = (id, model) => {
-    const key = budgetKey(id, model)
-    if (budgets.has(key)) return budgets.get(key)
+    const { contextWindow, defaultMax, setContext } = budgetStore.get(id, model) || {}
+    const valid =
+        Number.isInteger(contextWindow) &&
+        Number.isInteger(defaultMax) &&
+        typeof setContext === 'boolean'
 
-    try {
-        const { contextWindow, defaultMax, setContext } = JSON.parse(localStorage.getItem(key)) || {}
-        const valid =
-            Number.isInteger(contextWindow) &&
-            Number.isInteger(defaultMax) &&
-            typeof setContext === 'boolean'
-
-        return valid ? { contextWindow, defaultMax, setContext } : null
-    } catch {
-        return null // Storage may be unavailable.
-    }
+    return valid ? { contextWindow, defaultMax, setContext } : null
 }
 
-const saveBudget = (id, model, budget) => {
-    const key = budgetKey(id, model)
-    budgets.set(key, budget ? { ...budget } : null)
+// What `think` accepts for a model: null while unknown, empty when it cannot
+// think. A server that does not list values still takes plain on and off.
+export const thinkingValues = (details) => {
+    if (details?.thinking == null) return null
+    if (!details.thinking) return []
+    return details.thinkingValues ?? [true, false]
+}
 
-    try {
-        if (budget) localStorage.setItem(key, JSON.stringify(budget))
-        else localStorage.removeItem(key)
-    } catch (err) {
-        console.warn('Failed to save the token budget:', err)
-    }
+export const thinkingLabel = (value) => {
+    if (typeof value === 'boolean') return value ? 'On' : 'Off'
+    return value.charAt(0).toUpperCase() + value.slice(1)
 }
 
 const listModels = async (id, signal) => {
@@ -142,10 +170,31 @@ const listModels = async (id, signal) => {
         throw new Error(data?.error || `Could not list models (HTTP ${res.status})`)
     }
 
-    return data.models.map((name) => {
-        const known = id === provider.value ? models.value.find((m) => m.key === name) : null
-        return toOllamaModel(name, data.running, known?.details)
+    return data.models.map((tag) => toOllamaModel(id, tag, data.running))
+}
+
+// Reads one model's metadata without loading it, and updates it wherever it is
+// listed. Which model chat uses is not affected.
+const inspectModel = async (id, tag, signal) => {
+    const res = await fetch(`/api/models/${encodeURIComponent(id)}/inspect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: tag }),
+        signal,
     })
+    const details = await res.json().catch(() => null)
+
+    if (!res.ok || !details) {
+        throw new Error(details?.error || `Inspection failed (HTTP ${res.status})`)
+    }
+
+    detailsStore.set(id, tag, details)
+
+    const update = (list) => list.map((m) => (m.key === tag ? withDetails(m, details) : m))
+    if (id === provider.value) models.value = update(models.value)
+    if (id === pendingProvider.value) choices.value = update(choices.value)
+
+    return details
 }
 
 const discoverModels = async (id) => {
@@ -164,7 +213,7 @@ const discoverModels = async (id) => {
             const current = currentModelKey.value
             models.value = list.some((m) => m.key === current)
                 ? list
-                : [toOllamaModel(current), ...list]
+                : [toOllamaModel(id, current), ...list]
         }
 
         choices.value = list
@@ -184,7 +233,7 @@ const restoreSelection = () => {
 
         if (saved.provider !== 'openai') {
             provider.value = saved.provider
-            models.value = [toOllamaModel(saved.key)]
+            models.value = [toOllamaModel(saved.provider, saved.key)]
             currentModelKey.value = saved.key
         } else if (cloudModels.value.some((m) => m.key === saved.key)) {
             currentModelKey.value = saved.key
@@ -282,6 +331,28 @@ export const useModels = () => {
         persistReasoning()
     }
 
+    // --- Thinking (Ollama) ---
+
+    const thinkingOptions = computed(() =>
+        provider.value === 'openai' ? [] : thinkingValues(activeModel.value?.details),
+    )
+
+    // Null is the model's own default. So is a saved choice that the model is
+    // known not to offer, since the server would fall back to that anyway.
+    const activeThinking = computed(() => {
+        if (provider.value === 'openai') return null
+
+        const saved = thinkingStore.get(provider.value, currentModelKey.value)
+        const options = thinkingOptions.value
+
+        return options && !options.includes(saved) ? null : saved
+    })
+
+    const setThinking = (value) => {
+        if (provider.value === 'openai') return
+        thinkingStore.set(provider.value, currentModelKey.value, value)
+    }
+
     // Picks from what the menu is showing, which is also what switches provider.
     const setModel = (key) => {
         if (!choices.value.some((m) => m.key === key)) return
@@ -303,14 +374,14 @@ export const useModels = () => {
     // Commits the Connections draft. Testing a profile there must not reroute
     // chat, so nothing above changes until this runs.
     const applyConnection = (id, key, available, budget) => {
-        if (id !== 'openai') saveBudget(id, key, budget)
+        if (id !== 'openai') budgetStore.set(id, key, budget ? { ...budget } : null)
 
         pendingProvider.value = id
         discoveryError.value = ''
 
         if (id === 'openai') choices.value = cloudModels.value
         else if (available.some((m) => m.key === key)) choices.value = available
-        else choices.value = [toOllamaModel(key), ...available]
+        else choices.value = [toOllamaModel(id, key), ...available]
 
         setModel(key)
     }
@@ -339,7 +410,11 @@ export const useModels = () => {
         discovering,
         discoveryError,
         ollamaBudget,
+        thinkingOptions,
+        activeThinking,
+        setThinking,
         listModels,
+        inspectModel,
         discoverModels,
         savedBudget,
         applyConnection,

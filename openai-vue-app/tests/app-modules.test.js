@@ -31,7 +31,7 @@ test('failed turns and failed images survive a save and reload', async () => {
 
     tree.resetTree()
     tree.appendNode({ role: 'user', content: 'Hi' })
-    tree.appendNode({ role: 'bot', content: 'Partial', errorText: 'Error: cut' })
+    tree.appendNode({ role: 'bot', content: 'Partial', errorText: 'Error: cut', retryWithoutThinking: true, failedModel: 'm' })
     tree.appendNode({ role: 'bot', content: '', errorText: 'Error: no', isImage: true, imageOp: 'generate', imagePrompt: 'cat' })
 
     const stored = JSON.parse(JSON.stringify(tree.serializeTree()))
@@ -39,6 +39,8 @@ test('failed turns and failed images survive a save and reload', async () => {
 
     assert.equal(answer.content, 'Partial')
     assert.equal(answer.errorText, 'Error: cut')
+    assert.equal(answer.retryWithoutThinking, true)
+    assert.equal(answer.failedModel, 'm')
     assert.equal(answer.image, undefined)
     assert.deepEqual(image.image, { id: null, prompt: 'cat', op: 'generate' })
 })

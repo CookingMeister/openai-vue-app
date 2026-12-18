@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { getHistoryTokenBudget, nextHistoryRatio } from '../src/composables/useTokens.js'
-import { useModels, withDetails } from '../src/composables/useModels.js'
+import { thinkingValues, useModels, withDetails } from '../src/composables/useModels.js'
 import { useChatStream } from '../src/composables/useChatStream.js'
 import registry from '../../server/services/modelService.js'
 import chat from '../../server/services/chatService.js'
@@ -110,10 +110,50 @@ test('inspection separates runtime, configured and maximum context', async t => 
     })
     const res = sink()
     await inspectModel({ params: { provider: 'local' }, body: { model: 'sample' } }, res)
-    assert.deepEqual(res.data, { configuredContext: 16384, maxContext: 262144, thinking: true })
+    assert.deepEqual(res.data, { configuredContext: 16384, maxContext: 262144,
+        thinking: true, thinkingValues: null, thinkingDefault: null })
     assert.equal(withDetails({ runtimeContext: 8192 }, res.data).contextWindow, 8192)
     assert.equal(withDetails({}, res.data).contextWindow, 16384)
     assert.equal(withDetails({}, { maxContext: 262144 }).contextWindow, 4096)
+})
+
+test('thinking settings follow what the server lists, or fall back to on and off', async t => {
+    let show
+    t.mock.method(globalThis, 'fetch', async () => Response.json(show))
+    const inspect = async () => {
+        const res = sink()
+        await inspectModel({ params: { provider: 'local' }, body: { model: 'sample' } }, res)
+        return res.data
+    }
+    show = { thinking: { values: ['low', 'high', 'bad value', 3], default: 'high' } }
+    assert.deepEqual(thinkingValues(await inspect()), ['low', 'high'])
+    assert.equal((await inspect()).thinkingDefault, 'high')
+    show = { thinking: { values: [false] }, capabilities: ['thinking'] }
+    assert.deepEqual(thinkingValues(await inspect()), [])
+    show = { capabilities: ['completion', 'thinking'] }
+    assert.deepEqual(thinkingValues(await inspect()), [true, false])
+    show = { capabilities: ['completion'] }
+    assert.deepEqual(thinkingValues(await inspect()), [])
+    show = {}
+    assert.equal(thinkingValues(await inspect()), null)
+})
+
+test('only valid thinking settings reach Ollama, and none means the model default', async t => {
+    const sent = []
+    t.mock.method(globalThis, 'fetch', async (_, init) => {
+        sent.push(JSON.parse(init.body))
+        return Response.json({ message: { content: 'Hi' }, done: true })
+    })
+    const send = async think => {
+        const res = sink()
+        await chat.streamChatCompletion({ body: { input, ...selection, provider: 'local', think } }, res)
+        return res.code
+    }
+    for (const think of [undefined, true, false, 'high']) assert.equal(await send(think), 200)
+    assert.deepEqual(sent.map(body => body.think), [undefined, true, false, 'high'])
+    assert.ok(!('think' in sent[0]))
+    for (const think of [null, 1, {}, 'two words']) assert.equal(await send(think), 400)
+    assert.equal(sent.length, 4)
 })
 
 test('small contexts retain history and short prompts do not inflate the estimate', () => {
@@ -205,7 +245,7 @@ test('thinking-only second turn reports the stop reason and retries only on requ
     await assert.rejects(stream.send(turn), { retryWithoutThinking: true, message: /thinking.*length.*1024/ })
     assert.equal(sent.length, 1)
     assert.equal(sent[0].think, undefined)
-    const retry = await stream.send({ ...turn, disableThinking: true })
+    const retry = await stream.send({ ...turn, think: false })
     assert.equal(retry.text, 'Answer')
     assert.equal(retry.stats.truncated, true)
     assert.equal(retry.stats.outputLimit, 1024)

@@ -2,7 +2,12 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import BaseModal from '@/components/BaseModal.vue'
-import { FALLBACK_CONTEXT, useModels, withDetails } from '@/composables/useModels.js'
+import {
+    FALLBACK_CONTEXT,
+    thinkingLabel,
+    useModels,
+    withDetails,
+} from '@/composables/useModels.js'
 
 // Everything here is a draft. Testing and inspecting read from the server, but
 // the model in use does not change until Save.
@@ -19,6 +24,7 @@ const {
     registry,
     cloudModels,
     listModels,
+    inspectModel,
     savedBudget,
     applyConnection,
 } = useModels()
@@ -66,10 +72,12 @@ const inspectionError = ref('')
 
 const checking = computed(() => testing.value || inspecting.value)
 
-const thinkingLabel = computed(() => {
-    const thinking = info.value?.details?.thinking
+const thinkingSupport = computed(() => {
+    const { thinking, thinkingValues } = info.value?.details || {}
     if (thinking == null) return 'Unknown'
-    return thinking ? 'Supported' : 'Not advertised'
+    if (!thinking) return 'Not supported'
+
+    return thinkingValues ? thinkingValues.map(thinkingLabel).join(', ') : 'Supported'
 })
 
 const controller = new AbortController()
@@ -133,31 +141,14 @@ const testConnection = async () => {
 
     try {
         const list = await listModels(profile.value, controller.signal)
-        const details = info.value?.details
 
-        available.value = list.map((m) =>
-            m.key === model.value && details ? withDetails(m, details) : m,
-        )
+        available.value = list
         testResult.value = `Connected · ${list.length} model${list.length === 1 ? '' : 's'} installed`
     } catch (err) {
         testError.value = err.message
     } finally {
         testing.value = false
     }
-}
-
-const fetchDetails = async (id, key) => {
-    const res = await fetch(`/api/models/${encodeURIComponent(id)}/inspect`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: key }),
-        signal: controller.signal,
-    })
-    const data = await res.json().catch(() => null)
-
-    if (!res.ok || !data) throw new Error(data?.error || `Inspection failed (HTTP ${res.status})`)
-
-    return data
 }
 
 const inspect = async () => {
@@ -168,7 +159,7 @@ const inspect = async () => {
     inspectionError.value = ''
 
     try {
-        const details = await fetchDetails(profile.value, key)
+        const details = await inspectModel(profile.value, key, controller.signal)
         const row = withDetails(info.value ?? { key, id: key, label: key }, details)
 
         available.value = [row, ...available.value.filter((m) => m.key !== key)]
@@ -253,9 +244,8 @@ const save = () => {
                         <dt>Configured context</dt>
                         <dd>{{ info.details.configuredContext?.toLocaleString() ?? 'Not specified' }}</dd>
                         <dt>Thinking</dt>
-                        <dd>{{ thinkingLabel }}</dd>
+                        <dd>{{ thinkingSupport }}</dd>
                     </dl>
-                    <div v-if="inspectedAt" class="mt-2">Save and select to update the model menu.</div>
                 </section>
             </div>
 

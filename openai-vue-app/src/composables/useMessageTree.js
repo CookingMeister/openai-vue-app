@@ -214,6 +214,9 @@ export const serializeTree = () => ({
         timestamp: node.timestamp,
         ...(node.stats ? { stats: node.stats } : {}),
         ...(node.errorText ? { errorText: node.errorText } : {}),
+        // What the buttons under a failed answer depend on.
+        ...(node.retryWithoutThinking ? { retryWithoutThinking: true } : {}),
+        ...(node.failedModel ? { failedModel: node.failedModel } : {}),
         // op/instruction/sourceId are what it takes to run the request again,
         // so Regenerate still repeats the right endpoint in a later session. A
         // failed request has no id but is still an image turn, not an answer.

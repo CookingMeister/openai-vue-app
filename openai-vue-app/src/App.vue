@@ -160,6 +160,34 @@
                                     </div>
                                 </template>
 
+                                <template v-if="isOllama && (!thinkingOptions || thinkingOptions.length)">
+                                    <div class="model-control-divider"></div>
+                                    <div class="model-control-section">
+                                        <div class="d-flex align-items-center justify-content-between mb-2">
+                                            <div class="model-control-section-title mb-0">Thinking</div>
+                                            <span class="model-control-hint">Per model</span>
+                                        </div>
+                                        <div class="reasoning-chip-group">
+                                            <button type="button" :disabled="busy"
+                                                :class="['reasoning-chip', activeThinking === null ? 'active' : '']"
+                                                @click="setThinking(null)">
+                                                {{ defaultThinkingLabel }}
+                                            </button>
+                                            <button v-for="opt in thinkingOptions || []" :key="String(opt)"
+                                                type="button" :disabled="busy"
+                                                :class="['reasoning-chip', opt === activeThinking ? 'active' : '']"
+                                                @click="setThinking(opt)">
+                                                {{ thinkingLabel(opt) }}
+                                            </button>
+                                            <!-- Stays open on click: the options appear right here. -->
+                                            <button v-if="!thinkingOptions" type="button" class="reasoning-chip"
+                                                :disabled="busy || checkingThinking" @click.stop="checkThinking">
+                                                {{ checkingThinking ? 'Checking…' : 'Check options' }}
+                                            </button>
+                                        </div>
+                                    </div>
+                                </template>
+
                                 <div class="model-control-divider"></div>
 
                                 <div v-if="isOllama" class="model-control-section-title text-break">
@@ -358,7 +386,7 @@
                                             </button>
                                             <button v-if="isOllama && msg.retryWithoutThinking" type="button"
                                                 class="btn btn-sm btn-outline-secondary" :disabled="busy"
-                                                @click="onRetryMessage(msg, true)">
+                                                @click="onRetryMessage(msg, { think: false })">
                                                 Retry without thinking
                                             </button>
                                             <SurfacePopover v-if="openStatsFor === msg.id && msg.stats"
@@ -785,7 +813,7 @@ import { renderStreamingMarkdown, resetStreamingRender } from '@/utils/streaming
 import { messageCopyText, writeClipboard } from '@/utils/clipboard.js'
 import { base64ToBlob, toImageFileName, clickDownloadLink, IMAGE_MIME } from '@/utils/image.js'
 
-import { useModels } from '@/composables/useModels.js'
+import { thinkingLabel, useModels } from '@/composables/useModels.js'
 import { useChatStream } from '@/composables/useChatStream.js'
 import { useConversations } from '@/composables/useConversations.js'
 import { useMessageTree } from '@/composables/useMessageTree.js'
@@ -865,6 +893,10 @@ const {
     discovering,
     discoveryError,
     ollamaBudget,
+    thinkingOptions,
+    activeThinking,
+    setThinking,
+    inspectModel,
     discoverModels,
 } = useModels()
 
@@ -1108,14 +1140,34 @@ const isActiveChoice = (m) =>
 const loadedLabel = (m) =>
     m.runtimeContext ? `Loaded · ${m.runtimeContext.toLocaleString()} context` : 'Loaded'
 
-// For Ollama this is what the model can do, not whether thinking is switched on.
 const reasoningStat = computed(() => {
     if (!isOllama.value) return activeReasoning.value ? reasoningLabel(activeReasoning.value) : '--'
+    if (thinkingOptions.value?.length === 0) return 'None'
 
-    const thinking = activeModel.value?.details?.thinking
-    if (thinking == null) return 'Unknown'
-    return thinking ? 'Supported' : 'Unlisted'
+    return activeThinking.value === null ? 'Default' : thinkingLabel(activeThinking.value)
 })
+
+// Names what the default amounts to when the server says so.
+const defaultThinkingLabel = computed(() => {
+    const value = activeModel.value?.details?.thinkingDefault
+    return value == null ? 'Default' : `Default (${thinkingLabel(value).toLowerCase()})`
+})
+
+// Which settings a model takes is only known once it has been inspected. That
+// asks the server, so it waits for a click like every other Ollama request.
+const checkingThinking = ref(false)
+
+const checkThinking = async () => {
+    checkingThinking.value = true
+
+    try {
+        await inspectModel(provider.value, currentModelKey.value)
+    } catch (err) {
+        showToast(err.message, { type: 'error' })
+    } finally {
+        checkingThinking.value = false
+    }
+}
 
 // Subtitle under the model name. Models without a reasoning parameter show
 // their context window instead, so the line is never blank.
@@ -1652,7 +1704,9 @@ const PROVIDER_STAGES = {
 // Runs one assistant turn against an existing placeholder bubble. Shared by
 // the normal send path, retry, and edit-and-resend, all of which differ only in
 // how the history ahead of the turn was assembled.
-async function runTurn({ prompt, botMsg, disableThinking }) {
+//
+// `think` overrides the model's thinking setting for this turn only.
+async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefined }) {
     isSending.value = true
     connectionStatus.value = 'connecting'
 
@@ -1699,7 +1753,7 @@ async function runTurn({ prompt, botMsg, disableThinking }) {
         const result = await streamSend({
             input: apiInput,
             ...selection,
-            disableThinking,
+            think,
             reasoning: activeReasoning.value,
             useWebSearch,
             docContext: docContext.value,
@@ -1894,7 +1948,7 @@ const onCopyMessage = async (msg) => {
 // previous reply and everything that followed it stay on their own branch, one
 // click away on the switcher, so nothing is discarded and there is nothing to
 // confirm away first.
-async function onRetryMessage(botMsg, disableThinking) {
+async function onRetryMessage(botMsg, { think } = {}) {
     if (!canStartTurn()) return
 
     const userMsg = findPrecedingUserMessage(botMsg)
@@ -1917,7 +1971,7 @@ async function onRetryMessage(botMsg, disableThinking) {
 
     await nextTick()
     scrollToBottom()
-    await runTurn({ prompt: userMsg.content, botMsg: fresh, disableThinking })
+    await runTurn({ prompt: userMsg.content, botMsg: fresh, think })
 }
 
 // Deletes an exchange: the assistant turn and the user turn it answered, so

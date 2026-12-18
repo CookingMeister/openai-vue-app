@@ -76,6 +76,13 @@ const isModelTag = (model) =>
 
 export const validSelection = (provider, model) => isProfile(provider) && isModelTag(model)
 
+// On, off, or a level named by the model itself. Absent means the model's own
+// default, which is not the same as either.
+const isThinkingValue = (value) =>
+    typeof value === 'boolean' || (typeof value === 'string' && /^[\w-]{1,32}$/.test(value))
+
+export const validThinking = (value) => value === undefined || isThinkingValue(value)
+
 // Marks messages written here, which are safe to show to the user as they are.
 class OllamaError extends Error {}
 
@@ -154,6 +161,27 @@ export const discover = async (req, res) => {
     }
 }
 
+// Newer servers list what `think` accepts for each model, and [false] there
+// means it cannot think at all. Older ones only say whether it can, so the
+// values stay null and the client offers plain on and off.
+const describeThinking = ({ thinking, capabilities }) => {
+    const listed = Array.isArray(thinking?.values) ? thinking.values.filter(isThinkingValue) : []
+
+    if (listed.length) {
+        return {
+            thinking: listed.some((value) => value !== false),
+            thinkingValues: listed,
+            thinkingDefault: isThinkingValue(thinking.default) ? thinking.default : null,
+        }
+    }
+
+    return {
+        thinking: Array.isArray(capabilities) ? capabilities.includes('thinking') : null,
+        thinkingValues: null,
+        thinkingDefault: null,
+    }
+}
+
 // Queries one model, only on explicit inspection. The architecture's training
 // limit is not the context actually allocated by a running Ollama instance, so
 // the two are reported separately.
@@ -173,14 +201,15 @@ export const inspectModel = async (req, res) => {
             { model },
             AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
         )
-        const { parameters, capabilities, model_info: info } = await response.json()
+        const data = await response.json()
+        const { parameters, model_info: info } = data
         const architecture = info?.['general.architecture']
         const configured = /^\s*num_ctx\s+(\d+)\s*$/m.exec(String(parameters || ''))
 
         res.json({
             configuredContext: contextSize(Number(configured?.[1])),
             maxContext: contextSize(info?.[`${architecture}.context_length`]),
-            thinking: Array.isArray(capabilities) ? capabilities.includes('thinking') : null,
+            ...describeThinking(data),
         })
     } catch {
         res.status(502).json({
@@ -242,14 +271,8 @@ const describeEmptyAnswer = (part, { sawThinking, options }) => {
 }
 
 // Translates Ollama NDJSON into the same events the existing Vue stream consumes.
-export const streamOllama = async (
-    res,
-    provider,
-    model,
-    messages,
-    options,
-    disableThinking = false,
-) => {
+// `think` left undefined is dropped from the request, so the model decides.
+export const streamOllama = async (res, provider, model, messages, options, think) => {
     const started = Date.now()
     const abort = new AbortController()
     const total = AbortSignal.timeout(TOTAL_TIMEOUT_MS)
@@ -287,13 +310,7 @@ export const streamOllama = async (
         const response = await request(
             provider,
             'chat',
-            {
-                model,
-                messages,
-                stream: true,
-                options,
-                ...(disableThinking ? { think: false } : {}),
-            },
+            { model, messages, stream: true, think, options },
             AbortSignal.any([abort.signal, total]),
         )
 
@@ -343,7 +360,7 @@ export const streamOllama = async (
             } else {
                 const error = describeEmptyAnswer(part, { sawThinking, options })
                 console.warn(`[Ollama:${provider}] ${error}`)
-                emit({ type: 'provider.error', error, retryWithoutThinking: !disableThinking })
+                emit({ type: 'provider.error', error, retryWithoutThinking: think !== false })
             }
 
             res.end()
