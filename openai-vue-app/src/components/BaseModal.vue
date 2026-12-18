@@ -74,11 +74,13 @@ const onKeydown = (event) => {
     const first = items[0]
     const last = items[items.length - 1]
     const active = document.activeElement
+    const isOutside = !root.value?.contains(active)
 
-    if (event.shiftKey && (active === first || !root.value?.contains(active))) {
+    // Clicking plain text focuses the dialog itself, which comes before `first`.
+    if (event.shiftKey && (active === first || active === root.value || isOutside)) {
         event.preventDefault()
         last.focus()
-    } else if (!event.shiftKey && active === last) {
+    } else if (!event.shiftKey && (active === last || isOutside)) {
         event.preventDefault()
         first.focus()
     }

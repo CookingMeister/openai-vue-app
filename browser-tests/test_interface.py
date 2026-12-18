@@ -72,6 +72,21 @@ def test_dialogs_start_on_the_first_field_and_confirmations_on_cancel(open_chat)
     assert '1/1' in chat.page.locator('#docStatus').inner_text(), 'Enter deleted them'
 
 
+def test_keyboard_stays_inside_a_dialog(open_chat):
+    chat = open_chat('ok:1')
+    chat.open_connections()
+    text = chat.page.locator('#connectionsModal .form-text').last
+
+    for key in ('Tab', 'Shift+Tab'):
+        # Puts the focus on the dialog itself.
+        text.click()
+        for _ in range(15):
+            chat.page.keyboard.press(key)
+            assert chat.page.evaluate(
+                "() => !!document.activeElement.closest('#connectionsModal')"
+            ), key
+
+
 def test_delete_button_is_outlined(open_chat):
     chat = open_chat('ok:1')
     chat.ask_and_wait('hello there')
