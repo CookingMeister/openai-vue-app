@@ -7,6 +7,32 @@ import { ref } from 'vue'
 const isAbortLike = (err) =>
     !!err && (err.name === 'AbortError' || /aborted/i.test(String(err.message || '')))
 
+// Failures that arrive inside a stream that began with a 200: provider.error is
+// our own proxy's, the rest are OpenAI's. Running out of output tokens is not
+// among them -- that leaves a usable answer, flagged as truncated.
+const throwIfFailed = (event) => {
+    if (event.type === 'provider.error') {
+        const error = new Error(event.error)
+        error.retryWithoutThinking = event.retryWithoutThinking === true
+        throw error
+    }
+
+    if (event.type === 'error') {
+        throw new Error(event.message || event.error?.message || 'The model reported an error.')
+    }
+
+    if (event.type === 'response.failed') {
+        throw new Error(event.response?.error?.message || 'The model failed to answer.')
+    }
+
+    if (event.type === 'response.incomplete') {
+        const reason = event.response?.incomplete_details?.reason
+        if (reason !== 'max_output_tokens') {
+            throw new Error(`The answer was cut short (${reason || 'unknown reason'}).`)
+        }
+    }
+}
+
 export const createEmptyStats = () => ({
     inputTokens: 0,
     outputTokens: 0,
@@ -68,24 +94,29 @@ export const useChatStream = () => {
                 continue
             }
 
-            if (parsed.type === 'provider.status') state.onProviderStatus?.(parsed.stage)
-            if (parsed.type === 'provider.error') {
-                const error = new Error(parsed.error)
-                error.retryWithoutThinking = parsed.retryWithoutThinking === true
-                throw error
+            if (parsed.type === 'provider.status') {
+                state.onProviderStatus?.(parsed.stage)
+                continue
             }
+
+            throwIfFailed(parsed)
+
             if (parsed.type === 'response.output_text.delta' && parsed.delta) {
                 state.text += parsed.delta
                 onDelta?.(state.text, parsed.delta)
                 continue
             }
 
-            if (parsed.type === 'response.completed') {
+            if (parsed.type === 'response.completed' || parsed.type === 'response.incomplete') {
                 const usage = parsed.response?.usage
                 const stats = state.stats
-                if (parsed.response?.truncated === true) {
+
+                state.completed = true
+
+                if (parsed.type === 'response.incomplete' || parsed.response?.truncated === true) {
                     stats.truncated = true
-                    stats.outputLimit = parsed.response.outputLimit ?? null
+                    stats.outputLimit =
+                        parsed.response.outputLimit ?? parsed.response.max_output_tokens ?? null
                 }
 
                 if (usage) {
@@ -119,9 +150,12 @@ export const useChatStream = () => {
                 // A tool round ends with the calls the model wants run. They
                 // are executed by the caller (the document index lives in this
                 // browser) and their output is sent back on the next round.
-                state.functionCalls = (parsed.response?.output || []).filter(
-                    (item) => item?.type === 'function_call',
-                )
+                // A cut-off round may hold a half-written call, so it runs none.
+                state.functionCalls = stats.truncated
+                    ? []
+                    : (parsed.response?.output || []).filter(
+                          (item) => item?.type === 'function_call',
+                      )
             }
         }
     }
@@ -138,7 +172,7 @@ export const useChatStream = () => {
         modelKey,
         provider = 'openai',
         ollamaBudget,
-        disableThinking,
+        think,
         reasoning = null,
         useWebSearch = false,
         enableDocumentSearch = false,
@@ -153,9 +187,10 @@ export const useChatStream = () => {
         onProviderStatus = null,
     }) => {
         const state = {
-            onProviderStatus,
             text: '',
             responseId: null,
+            completed: false,
+            onProviderStatus,
             functionCalls: [],
             roundStartedAt: Date.now(),
             stats: createEmptyStats(),
@@ -174,115 +209,119 @@ export const useChatStream = () => {
 
         try {
             for (;;) {
-            state.functionCalls = []
+                state.functionCalls = []
+                state.completed = false
 
-            const res = await fetch('/api/chat', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    input: roundInput,
-                    modelKey,
-                    provider,
-                    ollamaBudget,
-                    disableThinking,
-                    reasoning,
-                    useWebSearch,
-                    enableDocumentSearch,
-                    // Only on the first round: a continuation carries just the
-                    // tool output, and the model already holds the context.
-                    docContext: previousResponseId ? '' : docContext,
-                    docName: previousResponseId ? '' : docName,
-                    ragContext: previousResponseId ? '' : ragContext,
-                    conversationId,
-                    metadata,
-                    previousResponseId,
-                }),
-                signal: controller.signal,
-            })
-
-            if (!res.ok) {
-                // The proxy reports upstream failures as JSON before any SSE
-                // body has started, so this is still readable as JSON.
-                let message = `Request failed (${res.status})`
-                try {
-                    const body = await res.json()
-                    message = body?.error || message
-                } catch {
-                    /* non-JSON error body */
-                }
-                throw new Error(message)
-            }
-
-            if (!res.body) throw new Error('Streaming is not supported by this browser')
-
-            reader = res.body.getReader()
-            const decoder = new TextDecoder()
-            let buffer = ''
-
-            for (;;) {
-                const { done, value } = await reader.read()
-                if (done) break
-
-                buffer += decoder.decode(value, { stream: true })
-
-                // Frames are separated by a blank line. Keep the trailing
-                // partial in the buffer so a split JSON payload is never parsed
-                // half-formed.
-                const frames = buffer.split('\n\n')
-                buffer = frames.pop() ?? ''
-
-                for (const frame of frames) {
-                    handleChunk(frame, state, onDelta)
-                }
-            }
-
-            controller.signal.throwIfAborted()
-            if (buffer.trim()) handleChunk(buffer, state, onDelta)
-            if (provider !== 'openai' && !state.stats.completedAt) {
-                throw new Error('The chat connection closed before Ollama finished.')
-            }
-
-            const calls = state.functionCalls
-
-            // No tool call means the model is done talking.
-            if (!calls.length || !onToolCall || toolRounds >= MAX_TOOL_ROUNDS) {
-                return {
-                    text: state.text,
-                    stats: state.stats,
-                    responseId: state.responseId,
-                    toolRounds,
-                    aborted: false,
-                }
-            }
-
-            toolRounds += 1
-            onToolStatus?.(calls)
-
-            // Every call is answered, including ones that throw: a
-            // function_call without its output is a malformed round and the
-            // API rejects the whole continuation.
-            const outputs = []
-
-            for (const call of calls) {
-                let output
-
-                try {
-                    const args = call.arguments ? JSON.parse(call.arguments) : {}
-                    output = await onToolCall(call.name, args)
-                } catch (err) {
-                    output = { ok: false, error: err.message || 'Tool call failed' }
-                }
-
-                outputs.push({
-                    type: 'function_call_output',
-                    call_id: call.call_id,
-                    output: JSON.stringify(output ?? null),
+                const res = await fetch('/api/chat', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        input: roundInput,
+                        modelKey,
+                        provider,
+                        ollamaBudget,
+                        think,
+                        reasoning,
+                        useWebSearch,
+                        enableDocumentSearch,
+                        // Only on the first round: a continuation carries just the
+                        // tool output, and the model already holds the context.
+                        docContext: previousResponseId ? '' : docContext,
+                        docName: previousResponseId ? '' : docName,
+                        ragContext: previousResponseId ? '' : ragContext,
+                        conversationId,
+                        metadata,
+                        previousResponseId,
+                    }),
+                    signal: controller.signal,
                 })
-            }
 
-            previousResponseId = state.responseId
-            roundInput = outputs
-            state.roundStartedAt = Date.now()
+                if (!res.ok) {
+                    // The proxy reports upstream failures as JSON before any SSE
+                    // body has started, so this is still readable as JSON.
+                    let message = `Request failed (${res.status})`
+                    try {
+                        const body = await res.json()
+                        message = body?.error || message
+                    } catch {
+                        /* non-JSON error body */
+                    }
+                    throw new Error(message)
+                }
+
+                if (!res.body) throw new Error('Streaming is not supported by this browser')
+
+                reader = res.body.getReader()
+                const decoder = new TextDecoder()
+                let buffer = ''
+
+                for (;;) {
+                    const { done, value } = await reader.read()
+                    if (done) break
+
+                    buffer += decoder.decode(value, { stream: true })
+
+                    // Frames are separated by a blank line. Keep the trailing
+                    // partial in the buffer so a split JSON payload is never parsed
+                    // half-formed.
+                    const frames = buffer.split('\n\n')
+                    buffer = frames.pop() ?? ''
+
+                    for (const frame of frames) {
+                        handleChunk(frame, state, onDelta)
+                    }
+                }
+
+                controller.signal.throwIfAborted()
+                if (buffer.trim()) handleChunk(buffer, state, onDelta)
+
+                // Without its closing event the text is only as much as got
+                // through, and must not pass for a finished answer.
+                if (!state.completed) {
+                    throw new Error('The connection closed before the answer was finished.')
+                }
+
+                const calls = state.functionCalls
+
+                // No tool call means the model is done talking.
+                if (!calls.length || !onToolCall || toolRounds >= MAX_TOOL_ROUNDS) {
+                    return {
+                        text: state.text,
+                        stats: state.stats,
+                        responseId: state.responseId,
+                        toolRounds,
+                        aborted: false,
+                    }
+                }
+
+                toolRounds += 1
+                onToolStatus?.(calls)
+
+                // Every call is answered, including ones that throw: a
+                // function_call without its output is a malformed round and the
+                // API rejects the whole continuation.
+                const outputs = []
+
+                for (const call of calls) {
+                    let output
+
+                    try {
+                        const args = call.arguments ? JSON.parse(call.arguments) : {}
+                        output = await onToolCall(call.name, args)
+                    } catch (err) {
+                        output = { ok: false, error: err.message || 'Tool call failed' }
+                    }
+
+                    outputs.push({
+                        type: 'function_call_output',
+                        call_id: call.call_id,
+                        output: JSON.stringify(output ?? null),
+                    })
+                }
+
+                previousResponseId = state.responseId
+                roundInput = outputs
+                state.roundStartedAt = Date.now()
             }
         } catch (err) {
             if (isAbortLike(err)) {

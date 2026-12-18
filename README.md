@@ -25,7 +25,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 - Any message with alternatives gets a `‹ 2/3 ›` switcher. Moving between versions swaps the whole conversation below that fork, and each fork remembers the arm you last looked at, so stepping away and back lands where you left off
 - The request context is rebuilt from the selected path alone: a turn taken on one branch never carries messages from a sibling arm
 - The whole tree is saved, along with a head pointer per conversation, so reopening a chat restores the branch you were on with the others still one click away
-- Deleting an exchange removes the prompt, every alternative answer to it, and everything below — the confirmation says how many messages that is
+- Deleting an exchange removes the prompt, every alternative answer to it, and everything below — the confirmation says how many messages that is. Deleting the last one removes the chat
 - A conversation stored as a flat message list reads back as a single unbranched trunk and can be branched from there on
 
 ### Documents and retrieval
@@ -49,6 +49,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 
 - Saved to IndexedDB as a message tree and listed in the sidebar; titles are generated automatically from the first exchange on the selected path
 - Rename, delete, and switch between them without a round trip
+- A failed turn is saved with its error and whatever text arrived. The error is shown and copied, but never sent to the model
 
 ## Requirements
 
@@ -81,7 +82,13 @@ Then start both processes:
 npm start
 ```
 
-The API listens on `http://localhost:3000` and the app on `http://localhost:5173`, which is the one to open. Vite proxies `/api` through to the server, so there is no CORS hop in development.
+The API listens on `http://localhost:3000` and the app on `http://localhost:5173`, which is the one to open. Vite proxies `/api` through to the server, so the browser only ever talks to one origin.
+
+### Who can call the API
+
+The API has no login, so it only listens on this machine and only answers this app. Requests from other websites, and requests addressed to a domain name rather than `localhost` or an IP address, get a 403. Command-line tools on the same machine still work.
+
+To let other devices call it, set `HOST=0.0.0.0` in `server/.env` and restart. Anyone who can reach that port can then spend your OpenAI credit, so do this only on a network you trust.
 
 ### Ollama (optional)
 
@@ -91,9 +98,13 @@ Open the model menu, choose a provider to list installed models, then click a mo
 
 **Connections** (plug icon or model menu) lets you switch profiles, type a model tag offline or explicitly test the connection to list models. Opening and saving this panel never probes Ollama. URLs are read-only in the browser: the backend accepts configured profiles, not arbitrary destinations. Ollama uses `/api/tags` for discovery and `/api/chat` for streaming text and titles.
 
-Discovery also checks `/api/ps` for loaded models. Use **Inspect model** in Connections to read a single model's configured context, advertised maximum and thinking capability from `/api/show`. Save to apply the panel's results. These are snapshots: refresh after loading a model or changing its allocation. No polling or automatic probing on startup.
+Discovery also checks `/api/ps` for loaded models. Use **Inspect model** in Connections to read a single model's configured context, advertised maximum and thinking capability from `/api/show`. The result is remembered in this browser until you inspect the model again. Load state is a snapshot: refresh after loading a model or changing its allocation. No polling or automatic probing on startup.
 
 For history planning the app prefers a custom budget, then the loaded runtime context, then an inspected `num_ctx`, then a 4,096-token fallback. The advertised maximum alone never determines the budget. Automatic planning reserves up to 1,024 tokens for output and leaves Ollama's settings alone. Custom budgets are saved in this browser per profile and model. Max output sets `num_predict` for chat. Context affects history planning only unless **Request this context size from Ollama** is checked. That option sends `num_ctx` for chat and titles and may reload the model or increase memory use. Uncheck **Custom token budget** and save to reset.
+
+Ollama sends nothing until the first token exists, so loading a model, queueing behind another request and reading a long prompt all look like silence. The server waits up to 285 seconds for that first token, then treats 120 seconds without data as a stall. A whole reply may take 15 minutes.
+
+**Thinking** is set per model in the model menu and saved in this browser. *Default* sends nothing, so the model decides. Click **Check options** once to read what a model accepts: recent Ollama versions list its levels, older ones get plain on and off. This reads metadata only and does not load the model. *Off* leaves the whole output limit for the answer, though a model that cannot stop thinking uses its lowest level instead. Titles always ask for no thinking.
 
 Max output covers both thinking and answer tokens. Retrying without thinking keeps the same limit. If a reply stops early, use **Adjust token budget**, raise **Max output**, save and regenerate. Planning for an already loaded context does not require changing the server allocation limit.
 
@@ -106,7 +117,7 @@ The backend caps explicit `num_ctx` requests at 32,768 tokens by default. Set `O
 | root | `npm start` | Runs the server and the Vite dev server together |
 | `server/` | `npm start` | API only, on `PORT` (default 3000) |
 | `openai-vue-app/` | `npm run dev` | App only, on 5173 |
-| `openai-vue-app/` | `npm test` | Runs document extraction, PDF safety-option, and chunk-preservation regression tests |
+| `openai-vue-app/` | `npm test` | Runs the regression tests: document extraction, providers and Ollama, stream handling, clipboard, saved conversations. No network or inference |
 | `openai-vue-app/` | `npm run build` | Production bundle into `dist/` |
 | `openai-vue-app/` | `npm run preview` | Serves the built bundle |
 
@@ -134,15 +145,16 @@ openai-vue-app/          Vue 3 + Vite front end
     App.vue              Chat shell: message list, composer, sidebar, header
     main.js              Entry: vendor CSS, Bootstrap runtime, mount
     assets/main.css      Theme tokens, base styles, scrollbars
-    components/          BaseModal, ConfirmModal, SurfacePopover
+    components/          BaseModal, ConfirmModal, ConnectionSettings, SurfacePopover
     composables/         Chat stream, message tree, conversations, models, RAG, tokens, toasts, confirm
     directives/          v-bs-tooltip
-    utils/               IndexedDB, message tree shape, markdown, Prism, documents, images
+    utils/               IndexedDB, message tree shape, markdown, Prism, documents, images, clipboard
 
 server/                  Express proxy (MVC)
   routes/                Endpoint definitions
   controllers/           Request/response handling
-  services/              OpenAI calls and streaming
+  services/              OpenAI and Ollama calls, streaming
+  middleware/            Refuses requests from other websites
   config/                Model registry, system prompt, context instructions
   utils/                 History sanitizing, token counting
 ```

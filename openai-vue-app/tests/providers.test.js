@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { getHistoryTokenBudget, nextHistoryRatio } from '../src/composables/useTokens.js'
-import { useModels, withDetails } from '../src/composables/useModels.js'
+import { thinkingValues, useModels, withDetails } from '../src/composables/useModels.js'
 import { useChatStream } from '../src/composables/useChatStream.js'
 import registry from '../../server/services/modelService.js'
 import chat from '../../server/services/chatService.js'
@@ -73,7 +73,7 @@ test('manual discovery, streamed chat and title use one profile without OpenAI c
     const budget = { contextWindow: 8192, defaultMax: 2048, setContext: true }
     models.applyConnection('remote', selection.modelKey, models.models.value, budget)
     assert.equal(models.activeModel.value.contextWindow, 8192)
-    assert.equal(models.savedBudget('local', selection.modelKey), undefined)
+    assert.equal(models.savedBudget('local', selection.modelKey), null)
     assert.equal(upstream.length, 2, 'saving should not probe the server')
     const turn = { ...selection, ollamaBudget: models.ollamaBudget.value }
     const stages = []
@@ -110,10 +110,50 @@ test('inspection separates runtime, configured and maximum context', async t => 
     })
     const res = sink()
     await inspectModel({ params: { provider: 'local' }, body: { model: 'sample' } }, res)
-    assert.deepEqual(res.data, { configuredContext: 16384, maxContext: 262144, thinking: true })
+    assert.deepEqual(res.data, { configuredContext: 16384, maxContext: 262144,
+        thinking: true, thinkingValues: null, thinkingDefault: null })
     assert.equal(withDetails({ runtimeContext: 8192 }, res.data).contextWindow, 8192)
     assert.equal(withDetails({}, res.data).contextWindow, 16384)
     assert.equal(withDetails({}, { maxContext: 262144 }).contextWindow, 4096)
+})
+
+test('thinking settings follow what the server lists, or fall back to on and off', async t => {
+    let show
+    t.mock.method(globalThis, 'fetch', async () => Response.json(show))
+    const inspect = async () => {
+        const res = sink()
+        await inspectModel({ params: { provider: 'local' }, body: { model: 'sample' } }, res)
+        return res.data
+    }
+    show = { thinking: { values: ['low', 'high', 'bad value', 3], default: 'high' } }
+    assert.deepEqual(thinkingValues(await inspect()), ['low', 'high'])
+    assert.equal((await inspect()).thinkingDefault, 'high')
+    show = { thinking: { values: [false] }, capabilities: ['thinking'] }
+    assert.deepEqual(thinkingValues(await inspect()), [])
+    show = { capabilities: ['completion', 'thinking'] }
+    assert.deepEqual(thinkingValues(await inspect()), [true, false])
+    show = { capabilities: ['completion'] }
+    assert.deepEqual(thinkingValues(await inspect()), [])
+    show = {}
+    assert.equal(thinkingValues(await inspect()), null)
+})
+
+test('only valid thinking settings reach Ollama, and none means the model default', async t => {
+    const sent = []
+    t.mock.method(globalThis, 'fetch', async (_, init) => {
+        sent.push(JSON.parse(init.body))
+        return Response.json({ message: { content: 'Hi' }, done: true })
+    })
+    const send = async think => {
+        const res = sink()
+        await chat.streamChatCompletion({ body: { input, ...selection, provider: 'local', think } }, res)
+        return res.code
+    }
+    for (const think of [undefined, true, false, 'high']) assert.equal(await send(think), 200)
+    assert.deepEqual(sent.map(body => body.think), [undefined, true, false, 'high'])
+    assert.ok(!('think' in sent[0]))
+    for (const think of [null, 1, {}, 'two words']) assert.equal(await send(think), 400)
+    assert.equal(sent.length, 4)
 })
 
 test('small contexts retain history and short prompts do not inflate the estimate', () => {
@@ -147,7 +187,7 @@ test('unknown profiles and unsupported tools never fall back to OpenAI', async t
     assert.equal(fetch.mock.callCount(), 0)
 })
 
-test('a stalled Ollama request times out before receiving headers', async t => {
+test('a silent Ollama gets time to load and read the prompt before timing out', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] })
     t.mock.method(globalThis, 'fetch', (_, { signal }) => new Promise((resolve, reject) => {
         signal.addEventListener('abort', () => reject(signal.reason), { once: true })
@@ -155,9 +195,31 @@ test('a stalled Ollama request times out before receiving headers', async t => {
     const res = sink()
     const pending = chat.streamChatCompletion({ body: { input, ...selection, provider: 'local' } }, res)
     assert.match(res.text, /waiting/)
+    // A 100k-token prompt on a partly offloaded model takes minutes to read.
+    t.mock.timers.tick(240000)
+    await Promise.resolve()
+    assert.doesNotMatch(res.text, /provider.error/)
+    t.mock.timers.tick(60000)
+    await pending
+    assert.match(res.text, /No Ollama data for 285 seconds \(stage: waiting\)/)
+})
+
+test('once tokens flow, a two minute gap is a stall', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    let started
+    const streaming = new Promise(resolve => { started = resolve })
+    t.mock.method(globalThis, 'fetch', async (_, { signal }) => new Response(new ReadableStream({ start(c) {
+        c.enqueue(Buffer.from('{"message":{"content":"partial"}}\n'))
+        signal.addEventListener('abort', () => c.error(signal.reason), { once: true })
+    } })))
+    const res = sink()
+    const write = res.write
+    res.write = function (chunk) { write.call(this, chunk); if (/partial/.test(chunk)) started() }
+    const pending = chat.streamChatCompletion({ body: { input, ...selection, provider: 'local' } }, res)
+    await streaming
     t.mock.timers.tick(120001)
     await pending
-    assert.match(res.text, /No Ollama data/)
+    assert.match(res.text, /No Ollama data for 120 seconds \(stage: streaming\)/)
 })
 
 test('thinking-only second turn reports the stop reason and retries only on request', async t => {
@@ -183,7 +245,7 @@ test('thinking-only second turn reports the stop reason and retries only on requ
     await assert.rejects(stream.send(turn), { retryWithoutThinking: true, message: /thinking.*length.*1024/ })
     assert.equal(sent.length, 1)
     assert.equal(sent[0].think, undefined)
-    const retry = await stream.send({ ...turn, disableThinking: true })
+    const retry = await stream.send({ ...turn, think: false })
     assert.equal(retry.text, 'Answer')
     assert.equal(retry.stats.truncated, true)
     assert.equal(retry.stats.outputLimit, 1024)

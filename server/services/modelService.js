@@ -30,11 +30,15 @@ const toClientModel = ({ key, id, label, order, defaultMax, contextWindow, reaso
 })
 
 const getRegistry = () => ({
-    providers: [{ id: 'openai', label: 'OpenAI' }, ...profiles().map(({ id, label, url }) => ({
-        id, label,
-        // Never publish URL credentials, paths or query strings.
-        origin: URL.canParse(url) ? new URL(url).origin : 'Invalid server URL',
-    }))],
+    providers: [
+        { id: 'openai', label: 'OpenAI' },
+        ...profiles().map(({ id, label, url }) => ({
+            id,
+            label,
+            // Never publish URL credentials, paths or query strings.
+            origin: URL.canParse(url) ? new URL(url).origin : 'Invalid server URL',
+        })),
+    ],
     ollamaLimits: limits(),
     models: modelsInOrder().map(toClientModel),
     defaultModelKey: DEFAULT_MODEL_KEY,

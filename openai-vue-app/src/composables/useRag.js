@@ -66,7 +66,6 @@ const docContext = ref('')
 const docName = ref('')
 const busy = ref(false)
 const progress = ref('')
-const lastCitations = ref([])
 // What the last retrieval actually cost, so the context budget can account for
 // RAG without guessing.
 const lastResolvedRagTokens = ref(0)
@@ -334,7 +333,10 @@ export const useRag = () => {
         // never shrink below minSnippetTokens.
         const fairShare = Math.ceil(budgetTokens / Math.max(1, topK))
 
+        // Only snippets that made it into the context are cited: a source the
+        // model never saw must not be credited with the answer.
         const blocks = []
+        const citations = []
         let usedTokens = 0
 
         for (let i = 0; i < scored.length; i++) {
@@ -352,15 +354,15 @@ export const useRag = () => {
                 `[${i + 1}] (source: ${s.vector.metadata.source}, chunk: ${s.vector.metadata.chunkIndex}, score: ${s.similarity.toFixed(3)})\n${snippet}`,
             )
 
+            citations.push({
+                idx: i + 1,
+                source: s.vector.metadata.source,
+                chunkIndex: s.vector.metadata.chunkIndex,
+                similarity: s.similarity,
+            })
+
             usedTokens += estimateTokens(snippet)
         }
-
-        const citations = scored.map((s, i) => ({
-            idx: i + 1,
-            source: s.vector.metadata.source,
-            chunkIndex: s.vector.metadata.chunkIndex,
-            similarity: s.similarity,
-        }))
 
         return { context: blocks.join('\n\n-----\n\n'), citations, tokens: usedTokens }
     }
@@ -371,13 +373,11 @@ export const useRag = () => {
         try {
             const result = await retrieve(query, options)
 
-            lastCitations.value = result.citations
             lastResolvedRagTokens.value = result.tokens || 0
 
             return result
         } catch (err) {
             console.warn('RAG retrieval failed, continuing without embeddings:', err)
-            lastCitations.value = []
             lastResolvedRagTokens.value = 0
 
             return { context: '', citations: [] }
@@ -505,7 +505,6 @@ export const useRag = () => {
         docName,
         busy,
         progress,
-        lastCitations,
         lastResolvedRagTokens,
         hasEmbeddings,
         hasEnabledSources,

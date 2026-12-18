@@ -1,4 +1,5 @@
 import modelService from '../services/modelService.js'
+import { discover, inspectModel } from '../services/ollama.js'
 
 const handleList = (req, res) => {
     // Revalidate on every load so a model added to the registry shows up after
@@ -7,4 +8,8 @@ const handleList = (req, res) => {
     res.json(modelService.getRegistry())
 }
 
-export default { handleList }
+const handleDiscover = (req, res) => discover(req, res)
+
+const handleInspect = (req, res) => inspectModel(req, res)
+
+export default { handleList, handleDiscover, handleInspect }

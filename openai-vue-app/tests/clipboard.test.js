@@ -18,6 +18,7 @@ test('copy uses the displayed error without adding it to chat content', async t 
     await writeClipboard(messageCopyText({ content: '**Answer**' }))
     assert.deepEqual(writes, ['Error: No answer', '**Answer**'])
     assert.equal(msg.content, '')
+    assert.equal(messageCopyText({ content: 'Partial', errorText: 'Error: cut' }), 'Partial\n\nError: cut')
 })
 
 test('fallback selects the exact text, restores focus and reports clipboard denial', async t => {

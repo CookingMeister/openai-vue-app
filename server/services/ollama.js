@@ -1,95 +1,159 @@
-// Read after dotenv.config(). The browser can select a profile, never a URL.
-export function profiles() {
-    return [
-        { id: 'local', label: 'Ollama · Local', url: process.env.OLLAMA_LOCAL_URL || 'http://127.0.0.1:11434' },
+// Ollama client: discovery, inspection, streaming chat and titles, spoken over
+// Ollama's native API. Profiles are read from the environment on each call
+// because dotenv.config() runs after this module is loaded.
+
+const DEFAULT_LOCAL_URL = 'http://127.0.0.1:11434'
+const DEFAULT_MAX_CONTEXT = 32768
+
+const DISCOVERY_TIMEOUT_MS = 8000
+const RUNNING_TIMEOUT_MS = 3000
+const TITLE_TIMEOUT_MS = 60000
+const TITLE_MAX_TOKENS = 64
+
+// Ollama sends nothing at all, headers included, until the first token exists.
+// Loading a model, waiting behind another request and reading a long prompt all
+// happen inside that silence, so it is allowed far more time than a gap between
+// tokens. Kept just under the 300 s at which Node's fetch gives up by itself,
+// so the user sees this explanation rather than a bare network error.
+const FIRST_DATA_TIMEOUT_MS = 285000
+const IDLE_TIMEOUT_MS = 120000
+const TOTAL_TIMEOUT_MS = 900000
+
+const DONE_REASONS = ['length', 'stop', 'load', 'unload']
+
+// The browser can select a profile, never a URL.
+export const profiles = () =>
+    [
+        {
+            id: 'local',
+            label: 'Ollama · Local',
+            url: process.env.OLLAMA_LOCAL_URL || DEFAULT_LOCAL_URL,
+        },
         { id: 'remote', label: 'Ollama · Remote', url: process.env.OLLAMA_REMOTE_URL },
-    ].filter(p => p.url)
-}
+    ].filter((p) => p.url)
 
 // Keep large allocations opt-in on the host, not just in the browser.
-export function limits() {
+export const limits = () => {
     const cap = Number(process.env.OLLAMA_MAX_CONTEXT)
+    const validCap = Number.isSafeInteger(cap) && cap >= 4096 && cap <= 1048576
+
     return {
         minContext: 2048,
         maxPlanningContext: 1048576,
-        maxContext: Number.isSafeInteger(cap) && cap >= 4096 && cap <= 1048576 ? cap : 32768,
+        maxContext: validCap ? cap : DEFAULT_MAX_CONTEXT,
         maxOutput: 65536,
     }
 }
 
-export function generationOptions(budget) {
+// Maps a client budget onto Ollama options. No budget means "leave the server's
+// settings alone"; an invalid one returns null so the caller can reject it.
+export const generationOptions = (budget) => {
     if (budget === undefined) return {}
+
     const { contextWindow, defaultMax, setContext } = budget ?? {}
     const { minContext, maxContext, maxPlanningContext, maxOutput } = limits()
     const ceiling = setContext ? maxContext : maxPlanningContext
-    if (!Number.isInteger(contextWindow) || contextWindow < minContext || contextWindow > ceiling ||
-        !Number.isInteger(defaultMax) || defaultMax < 1 || defaultMax > maxOutput ||
-        defaultMax >= contextWindow || typeof setContext !== 'boolean') return null
-    return setContext ? { num_ctx: contextWindow, num_predict: defaultMax } : { num_predict: defaultMax }
+
+    const validContext =
+        Number.isInteger(contextWindow) && contextWindow >= minContext && contextWindow <= ceiling
+    const validOutput =
+        Number.isInteger(defaultMax) &&
+        defaultMax >= 1 &&
+        defaultMax <= maxOutput &&
+        defaultMax < contextWindow
+
+    if (!validContext || !validOutput || typeof setContext !== 'boolean') return null
+
+    return setContext
+        ? { num_ctx: contextWindow, num_predict: defaultMax }
+        : { num_predict: defaultMax }
 }
 
-export function validSelection(provider, model) {
-    return profiles().some(p => p.id === provider) && typeof model === 'string' &&
-        model.length > 0 && model.length <= 256 && !/\s/.test(model)
-}
+const isProfile = (provider) => profiles().some((p) => p.id === provider)
 
+const isModelTag = (model) =>
+    typeof model === 'string' && model.length > 0 && model.length <= 256 && !/\s/.test(model)
+
+export const validSelection = (provider, model) => isProfile(provider) && isModelTag(model)
+
+// On, off, or a level named by the model itself. Absent means the model's own
+// default, which is not the same as either.
+const isThinkingValue = (value) =>
+    typeof value === 'boolean' || (typeof value === 'string' && /^[\w-]{1,32}$/.test(value))
+
+export const validThinking = (value) => value === undefined || isThinkingValue(value)
+
+// Marks messages written here, which are safe to show to the user as they are.
 class OllamaError extends Error {}
 
-async function request(provider, path, body, signal) {
-    const profile = profiles().find(p => p.id === provider)
+const request = async (provider, path, body, signal) => {
+    const profile = profiles().find((p) => p.id === provider)
     if (!profile) throw new Error('Unknown Ollama profile')
+
     const base = profile.url.replace(/\/+$/, '').replace(/\/v1$/, '')
+
     const response = await fetch(`${base}/api/${path}`, {
-        method: body ? 'POST' : 'GET', redirect: 'error', signal,
+        method: body ? 'POST' : 'GET',
+        redirect: 'error',
+        signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
     })
+
     if (!response.ok) {
         await response.body?.cancel()
-        throw new OllamaError(`Ollama returned HTTP ${response.status}. Check the model tag and Ollama logs.`)
+        throw new OllamaError(
+            `Ollama returned HTTP ${response.status}. Check the model tag and Ollama logs.`,
+        )
     }
+
     return response
 }
 
-const contextSize = n => Number.isSafeInteger(n) && n > 0 ? n : null
+const contextSize = (n) => (Number.isSafeInteger(n) && n > 0 ? n : null)
 
-// Query one model only on explicit inspection. The architecture's training
-// limit is not the context actually allocated by a running Ollama instance.
-export async function inspectModel(req, res) {
-    const { provider } = req.params
-    const model = req.body?.model
-    if (!validSelection(provider, model)) return res.status(400).json({ error: 'Invalid model or profile' })
+// --- Discovery ---
+
+// Loaded models and the context each one was actually given. Older servers may
+// not expose /ps or context_length, so null means "unknown", which is not the
+// same as an empty list.
+const listRunning = async (provider, installed) => {
     try {
-        const response = await request(provider, 'show', { model }, AbortSignal.timeout(8000))
-        const { parameters, capabilities, model_info: info } = await response.json()
-        const architecture = info?.['general.architecture']
-        const configured = /^\s*num_ctx\s+(\d+)\s*$/m.exec(String(parameters || ''))
-        res.json({
-            configuredContext: contextSize(Number(configured?.[1])),
-            maxContext: contextSize(info?.[`${architecture}.context_length`]),
-            thinking: Array.isArray(capabilities) ? capabilities.includes('thinking') : null,
-        })
+        const response = await request(
+            provider,
+            'ps',
+            undefined,
+            AbortSignal.timeout(RUNNING_TIMEOUT_MS),
+        )
+        const { models } = await response.json()
+
+        return models
+            .map((m) => ({ name: m.name || m.model, contextWindow: contextSize(m.context_length) }))
+            .filter((m) => installed.includes(m.name))
     } catch {
-        res.status(502).json({ error: 'Cannot inspect this model. Check the tag and server version.' })
+        return null
     }
 }
 
-export async function discover(req, res) {
+export const discover = async (req, res) => {
     const { provider } = req.params
-    if (!profiles().some(p => p.id === provider)) return res.status(400).json({ error: 'Unknown profile' })
+
+    if (!isProfile(provider)) {
+        res.status(400).json({ error: 'Unknown profile' })
+        return
+    }
+
     try {
-        const response = await request(provider, 'tags', undefined, AbortSignal.timeout(8000))
+        const response = await request(
+            provider,
+            'tags',
+            undefined,
+            AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+        )
         const { models } = await response.json()
-        const names = models.map(m => m.name).filter(name => validSelection(provider, name))
-        // Older servers may not expose /ps or context_length. Keep discovery usable.
-        let running = null
-        try {
-            const ps = await request(provider, 'ps', undefined, AbortSignal.timeout(3000))
-            const data = await ps.json()
-            running = data.models.map(m => ({
-                name: m.name || m.model, contextWindow: contextSize(m.context_length),
-            })).filter(m => names.includes(m.name))
-        } catch { /* Unknown load state, not the same as no loaded models. */ }
+        const names = models.map((m) => m.name).filter(isModelTag)
+        const running = await listRunning(provider, names)
+
         res.setHeader('Cache-Control', 'no-store')
         res.json({ models: names, running })
     } catch {
@@ -97,57 +161,178 @@ export async function discover(req, res) {
     }
 }
 
-export async function ollamaTitle(provider, model, messages, options) {
-    const response = await request(provider, 'chat', {
-        model, messages, stream: false, think: false, options: { ...options, num_predict: 64 },
-    }, AbortSignal.timeout(60000))
+// Newer servers list what `think` accepts for each model, and [false] there
+// means it cannot think at all. Older ones only say whether it can, so the
+// values stay null and the client offers plain on and off.
+const describeThinking = ({ thinking, capabilities }) => {
+    const listed = Array.isArray(thinking?.values) ? thinking.values.filter(isThinkingValue) : []
+
+    if (listed.length) {
+        return {
+            thinking: listed.some((value) => value !== false),
+            thinkingValues: listed,
+            thinkingDefault: isThinkingValue(thinking.default) ? thinking.default : null,
+        }
+    }
+
+    return {
+        thinking: Array.isArray(capabilities) ? capabilities.includes('thinking') : null,
+        thinkingValues: null,
+        thinkingDefault: null,
+    }
+}
+
+// Queries one model, only on explicit inspection. The architecture's training
+// limit is not the context actually allocated by a running Ollama instance, so
+// the two are reported separately.
+export const inspectModel = async (req, res) => {
+    const { provider } = req.params
+    const model = req.body?.model
+
+    if (!validSelection(provider, model)) {
+        res.status(400).json({ error: 'Invalid model or profile' })
+        return
+    }
+
+    try {
+        const response = await request(
+            provider,
+            'show',
+            { model },
+            AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+        )
+        const data = await response.json()
+        const { parameters, model_info: info } = data
+        const architecture = info?.['general.architecture']
+        const configured = /^\s*num_ctx\s+(\d+)\s*$/m.exec(String(parameters || ''))
+
+        res.json({
+            configuredContext: contextSize(Number(configured?.[1])),
+            maxContext: contextSize(info?.[`${architecture}.context_length`]),
+            ...describeThinking(data),
+        })
+    } catch {
+        res.status(502).json({
+            error: 'Cannot inspect this model. Check the tag and server version.',
+        })
+    }
+}
+
+// --- Generation ---
+
+export const ollamaTitle = async (provider, model, messages, options) => {
+    const response = await request(
+        provider,
+        'chat',
+        {
+            model,
+            messages,
+            stream: false,
+            think: false,
+            options: { ...options, num_predict: TITLE_MAX_TOKENS },
+        },
+        AbortSignal.timeout(TITLE_TIMEOUT_MS),
+    )
+
     return (await response.json()).message?.content
 }
 
+// Yields one parsed object per NDJSON line, whatever the network chunking.
 async function* readParts(body) {
     let buffer = ''
+
     for await (const text of body.pipeThrough(new TextDecoderStream())) {
         const lines = (buffer + text).split('\n')
         buffer = lines.pop()
-        for (const line of lines) if (line.trim()) yield JSON.parse(line)
+
+        for (const line of lines) {
+            if (line.trim()) yield JSON.parse(line)
+        }
     }
+
     if (buffer.trim()) yield JSON.parse(buffer)
 }
 
-// Translate Ollama NDJSON into the same events the existing Vue stream consumes.
-export async function streamOllama(res, provider, model, messages, options, disableThinking = false) {
+// Why a generation ended without any answer text, in terms the user can act on.
+const describeEmptyAnswer = (part, { sawThinking, options }) => {
+    const reason = DONE_REASONS.includes(part.done_reason) ? part.done_reason : 'unknown'
+    const count = Number.isInteger(part.eval_count) ? part.eval_count : 'unknown'
+    const limit = options?.num_predict ?? 'server default'
+
+    const summary = sawThinking
+        ? 'Ollama returned thinking but no answer.'
+        : 'Ollama returned no answer text.'
+    const hint =
+        reason === 'length'
+            ? ' Generation hit a length limit. Check Max output in Connections.'
+            : ''
+
+    return `${summary} Stop reason: ${reason}. Generated tokens: ${count}. Requested output limit: ${limit}.${hint}`
+}
+
+// Translates Ollama NDJSON into the same events the existing Vue stream consumes.
+// `think` left undefined is dropped from the request, so the model decides.
+export const streamOllama = async (res, provider, model, messages, options, think) => {
+    const started = Date.now()
     const abort = new AbortController()
+    const total = AbortSignal.timeout(TOTAL_TIMEOUT_MS)
+
     const cancel = () => abort.abort()
     res.once('close', cancel)
-    const emit = event => res.write(`data: ${JSON.stringify(event)}\n\n`)
-    const started = Date.now()
-    const total = AbortSignal.timeout(900000)
-    let stalled = false
-    const idle = setTimeout(() => { stalled = true; cancel() }, 120000)
+
+    let stalledAfter = 0
+    const startStallTimer = (ms) =>
+        setTimeout(() => {
+            stalledAfter = ms
+            cancel()
+        }, ms)
+    let stallTimer = startStallTimer(FIRST_DATA_TIMEOUT_MS)
+
+    const emit = (event) => res.write(`data: ${JSON.stringify(event)}\n\n`)
+
     let stage = ''
-    const progress = next => {
+    const progress = (next) => {
         if (stage === next) return
+
         stage = next
         console.info(`[Ollama:${provider}] ${stage} (${Date.now() - started}ms)`)
         emit({ type: 'provider.status', stage })
     }
+
     try {
-        res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' })
+        res.set({
+            'Content-Type': 'text/event-stream',
+            'Cache-Control': 'no-cache',
+            'X-Accel-Buffering': 'no',
+        })
         progress('waiting')
-        const response = await request(provider, 'chat', {
-            model, messages, stream: true, options,
-            ...(disableThinking ? { think: false } : {}),
-        }, AbortSignal.any([abort.signal, total]))
+
+        const response = await request(
+            provider,
+            'chat',
+            { model, messages, stream: true, think, options },
+            AbortSignal.any([abort.signal, total]),
+        )
+
+        clearTimeout(stallTimer)
+        stallTimer = startStallTimer(IDLE_TIMEOUT_MS)
         progress('connected')
+
         let hasText = false
         let sawThinking = false
+
         for await (const part of readParts(response.body)) {
-            idle.refresh()
-            if (part.error) throw new OllamaError('Ollama reported a generation error. Check the server logs.')
+            stallTimer.refresh()
+
+            if (part.error) {
+                throw new OllamaError('Ollama reported a generation error. Check the server logs.')
+            }
+
             if (part.message?.thinking) {
                 sawThinking = true
                 if (!hasText) progress('thinking')
             }
+
             const delta = part.message?.content
             if (delta) {
                 if (!hasText && delta.trim()) {
@@ -156,38 +341,49 @@ export async function streamOllama(res, provider, model, messages, options, disa
                 }
                 emit({ type: 'response.output_text.delta', delta })
             }
-            if (part.done) {
-                if (!hasText) {
-                    const reason = ['length', 'stop', 'load', 'unload'].includes(part.done_reason) ? part.done_reason : 'unknown'
-                    const count = Number.isInteger(part.eval_count) ? part.eval_count : 'unknown'
-                    const limit = options?.num_predict ?? 'server default'
-                    const summary = sawThinking ? 'Ollama returned thinking but no answer.' : 'Ollama returned no answer text.'
-                    const hint = reason === 'length' ? ' Generation hit a length limit. Check Max output in Connections.' : ''
-                    const error = `${summary} Stop reason: ${reason}. Generated tokens: ${count}. Requested output limit: ${limit}.${hint}`
-                    console.warn(`[Ollama:${provider}] ${error}`)
-                    emit({ type: 'provider.error', error, retryWithoutThinking: !disableThinking })
-                    return res.end()
-                }
-                emit({ type: 'response.completed', response: {
-                    model, truncated: part.done_reason === 'length', outputLimit: options?.num_predict,
-                    usage: { input_tokens: part.prompt_eval_count, output_tokens: part.eval_count },
-                } })
-                return res.end()
+
+            if (!part.done) continue
+
+            if (hasText) {
+                emit({
+                    type: 'response.completed',
+                    response: {
+                        model,
+                        truncated: part.done_reason === 'length',
+                        outputLimit: options?.num_predict,
+                        usage: {
+                            input_tokens: part.prompt_eval_count,
+                            output_tokens: part.eval_count,
+                        },
+                    },
+                })
+            } else {
+                const error = describeEmptyAnswer(part, { sawThinking, options })
+                console.warn(`[Ollama:${provider}] ${error}`)
+                emit({ type: 'provider.error', error, retryWithoutThinking: think !== false })
             }
+
+            res.end()
+            return
         }
+
         throw new OllamaError('Ollama closed the stream before generation completed.')
     } catch (err) {
         if (res.destroyed) return
+
         let error = 'Could not read the Ollama response. Check the server connection and logs.'
         if (err instanceof OllamaError) error = err.message
         if (total.aborted) error = 'Ollama exceeded the 15-minute generation limit.'
-        if (stalled) error = `No Ollama data for 120 seconds (stage: ${stage}). Check the server queue and logs.`
+        if (stalledAfter) {
+            error = `No Ollama data for ${stalledAfter / 1000} seconds (stage: ${stage}). Check the server queue and logs.`
+        }
+
         console.warn(`[Ollama:${provider}] ${stage}: ${error}`)
-        if (!res.headersSent) return res.status(502).json({ error })
+        // The SSE body has already started, so the failure travels as an event.
         emit({ type: 'provider.error', error })
         res.end()
     } finally {
-        clearTimeout(idle)
+        clearTimeout(stallTimer)
         res.off('close', cancel)
         cancel()
     }

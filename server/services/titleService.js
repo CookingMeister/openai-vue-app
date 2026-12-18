@@ -1,7 +1,7 @@
 import axios from 'axios'
-import { generationOptions, ollamaTitle, validSelection } from './ollama.js'
 
 import { TITLE_MODEL } from '../config/models.js'
+import { generationOptions, ollamaTitle, validSelection } from './ollama.js'
 
 const RESPONSES_URL = 'https://api.openai.com/v1/responses'
 
@@ -60,17 +60,24 @@ const extractResponseText = (data) => {
 }
 
 const generateTitle = async (req, res) => {
-    const { question = '', answer = '' } = req.body || {}
+    const {
+        question = '',
+        answer = '',
+        provider = 'openai',
+        modelKey,
+        ollamaBudget,
+    } = req.body || {}
 
     if (!question.trim()) {
         res.status(400).json({ error: 'question is required' })
         return
     }
 
-    const { provider = 'openai', modelKey } = req.body
     if (provider !== 'openai' && !validSelection(provider, modelKey)) {
-        return res.status(400).json({ error: 'Invalid Ollama selection' })
+        res.status(400).json({ error: 'Invalid Ollama selection' })
+        return
     }
+
     if (provider === 'openai' && !process.env.OPENAI_API_KEY) {
         res.status(500).json({ error: 'OPENAI_API_KEY is not configured' })
         return
@@ -104,13 +111,25 @@ const generateTitle = async (req, res) => {
     }
 
     if (provider !== 'openai') {
-        const options = generationOptions(req.body.ollamaBudget)
-        if (!options) return res.status(400).json({ error: 'Invalid Ollama token budget' })
-        try {
-            const title = cleanGeneratedTitle(await ollamaTitle(provider, modelKey, payload.input, options))
-            if (title) return res.json({ title })
-        } catch { /* Cosmetic only; never fall back to a cloud provider. */ }
-        return res.status(502).json({ error: 'Could not generate an Ollama title' })
+        const options = generationOptions(ollamaBudget)
+        if (!options) {
+            res.status(400).json({ error: 'Invalid Ollama token budget' })
+            return
+        }
+
+        // Cosmetic only, so a failure is reported but never falls back to a
+        // cloud provider.
+        const title = await ollamaTitle(provider, modelKey, payload.input, options)
+            .then(cleanGeneratedTitle)
+            .catch(() => '')
+
+        if (!title) {
+            res.status(502).json({ error: 'Could not generate an Ollama title' })
+            return
+        }
+
+        res.json({ title })
+        return
     }
 
     const response = await axios.post(RESPONSES_URL, payload, {
