@@ -122,6 +122,30 @@ export const getHistoryTokenBudget = ({
     return Math.max(0, Math.min(cap, Math.floor(available * 0.6)))
 }
 
+// Below this a search could not return a useful passage.
+export const MIN_RETRIEVAL_TOKENS = 200
+
+// The tool definition, the citation instructions and the wrapping around them.
+const RETRIEVAL_OVERHEAD = 1000
+
+// What is left for retrieved passages once everything else in the request is
+// counted. Local models often run with a small context, and Ollama silently
+// drops whatever does not fit.
+export const getRetrievalRoom = ({
+    contextWindow,
+    reservedOutput = 0,
+    systemPromptTokens = 0,
+    docTokens = 0,
+    historyTokens = 0,
+    ratio = 1,
+}) => {
+    const margin = Math.min(CONTEXT_SAFETY_MARGIN, Math.ceil(contextWindow / 10))
+    const spent =
+        reservedOutput + systemPromptTokens + docTokens + historyTokens + margin + RETRIEVAL_OVERHEAD
+
+    return Math.max(0, Math.floor((contextWindow - spent) / Math.max(1, ratio)))
+}
+
 // Pick the most recent slice of history that fits the token budget. Returns a
 // view; the caller's array is left untouched so storage keeps the full
 // conversation.

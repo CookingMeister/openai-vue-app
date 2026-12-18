@@ -49,6 +49,21 @@ export const createEmptyStats = () => ({
     completedAt: 0,
 })
 
+const sum = (a, b) => (a == null || b == null ? null : a + b)
+
+// Totals over a tool loop. A figure missing from any round leaves the total
+// unknown, except loading, which normally happens only once.
+const addTimings = (total, round) => {
+    if (!total || !round) return round ?? total
+
+    return {
+        loadMs: (total.loadMs ?? 0) + (round.loadMs ?? 0),
+        promptMs: sum(total.promptMs, round.promptMs),
+        promptTokens: sum(total.promptTokens, round.promptTokens),
+        outputMs: sum(total.outputMs, round.outputMs),
+    }
+}
+
 // Adds one round's usage to the running totals. A tool loop bills every round
 // separately, so these add up rather than overwrite.
 const recordRound = (response, state) => {
@@ -76,8 +91,8 @@ const recordRound = (response, state) => {
         state.roundStartedAt = Date.now()
     }
 
-    // Ollama's own measurements. It answers in a single round.
-    stats.timing = response?.timing ?? null
+    // Ollama's own measurements.
+    stats.timing = addTimings(stats.timing, response?.timing ?? null)
     stats.model = response?.model ?? stats.model
     stats.completedAt = Date.now()
 }
@@ -164,6 +179,7 @@ export const useChatStream = () => {
 
                 recordRound(parsed.response, state)
                 state.responseId = parsed.response?.id || null
+                state.toolMessage = parsed.response?.toolMessage || null
 
                 // A tool round ends with the calls the model wants run. They
                 // are executed by the caller (the document index lives in this
@@ -197,6 +213,7 @@ export const useChatStream = () => {
         docContext = '',
         docName = '',
         ragContext = '',
+        documentSources = [],
         conversationId = null,
         metadata = null,
         onDelta = null,
@@ -210,6 +227,7 @@ export const useChatStream = () => {
             completed: false,
             onProviderStatus,
             functionCalls: [],
+            toolMessage: null,
             roundStartedAt: Date.now(),
             stats: createEmptyStats(),
         }
@@ -219,16 +237,23 @@ export const useChatStream = () => {
         controller = new AbortController()
         isStreaming.value = true
 
-        // Each round after the first continues the previous response, so it
-        // carries only the tool output rather than the whole conversation.
+        // OpenAI keeps the conversation: each round after the first continues the
+        // previous response and carries only the tool output. Ollama keeps
+        // nothing, so there the whole request is repeated with `toolMessages`,
+        // every tool round so far, added to it.
         let roundInput = input
         let previousResponseId = null
+        const toolMessages = []
         let toolRounds = 0
 
         try {
             for (;;) {
                 state.functionCalls = []
                 state.completed = false
+
+                // Out of rounds: without the tool the model has to answer from
+                // what it has already found.
+                const outOfRounds = toolMessages.length > 0 && toolRounds >= MAX_TOOL_ROUNDS
 
                 const res = await fetch('/api/chat', {
                     method: 'POST',
@@ -241,12 +266,14 @@ export const useChatStream = () => {
                         think,
                         reasoning,
                         useWebSearch,
-                        enableDocumentSearch,
+                        enableDocumentSearch: enableDocumentSearch && !outOfRounds,
+                        toolMessages: toolMessages.length ? toolMessages : undefined,
                         // Only on the first round: a continuation carries just the
                         // tool output, and the model already holds the context.
                         docContext: previousResponseId ? '' : docContext,
                         docName: previousResponseId ? '' : docName,
                         ragContext: previousResponseId ? '' : ragContext,
+                        documentSources: previousResponseId ? [] : documentSources,
                         conversationId,
                         metadata,
                         previousResponseId,
@@ -337,8 +364,23 @@ export const useChatStream = () => {
                     })
                 }
 
-                previousResponseId = state.responseId
-                roundInput = outputs
+                if (state.toolMessage) {
+                    toolMessages.push(
+                        state.toolMessage,
+                        ...outputs.map(({ call_id: id, output }, i) => ({
+                            role: 'tool',
+                            tool_name: calls[i].name,
+                            tool_call_id: id,
+                            content: output,
+                        })),
+                    )
+                } else {
+                    previousResponseId = state.responseId
+                    roundInput = outputs
+                }
+
+                // Text before a call ("Let me check...") is its own paragraph.
+                if (state.text.trim()) state.text = `${state.text.trimEnd()}\n\n`
                 state.roundStartedAt = Date.now()
             }
         } catch (err) {

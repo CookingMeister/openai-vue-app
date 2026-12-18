@@ -54,7 +54,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 ## Requirements
 
 - A supported, security-patched Node.js release. Tested with Node.js `26.13.1` and npm `11.20.0`; keep your development and deployment runtimes up to date rather than relying only on package engine minimums.
-- An OpenAI API key for cloud features, or an Ollama server for text chat and titles.
+- An OpenAI API key for cloud features, or an Ollama server for text chat, document search and titles.
 
 ## Setup
 
@@ -108,7 +108,9 @@ Ollama sends nothing until the first token exists, so loading a model, queueing 
 
 Max output covers both thinking and answer tokens. Retrying without thinking keeps the same limit. If a reply stops early, use **Adjust token budget**, raise **Max output**, save and regenerate. Planning for an already loaded context does not require changing the server allocation limit.
 
-The backend caps explicit `num_ctx` requests at 32,768 tokens by default. Set `OLLAMA_MAX_CONTEXT` in `server/.env` (4,096–1,048,576) and restart to change that ceiling. This does not increase the model's actual capacity or remove the app's history cap. Web search, image generation and embedding retrieval are OpenAI-only. Plain text file context works with either provider.
+The backend caps explicit `num_ctx` requests at 32,768 tokens by default. Set `OLLAMA_MAX_CONTEXT` in `server/.env` (4,096–1,048,576) and restart to change that ceiling. This does not increase the model's actual capacity or remove the app's history cap. Web search and image generation are OpenAI-only. Plain text file context works with either provider.
+
+**Document search** works with Ollama models too. It is off until you choose **Search my documents** in the **+** menu, because the index uses OpenAI embeddings: each question, and each search the model runs, is sent to OpenAI to be embedded, and that needs an OpenAI key. The model is also told the names of the files you have ticked in RAG Settings, so it can search for "this file" without asking which one. Passages and names go only to Ollama. A model that cannot call tools still gets the passages that match your question; it just cannot search again in its own words. Results are limited to what fits in the model's context, so a 4,096-token context leaves room for only a few passages.
 
 ## Scripts
 
@@ -117,7 +119,7 @@ The backend caps explicit `num_ctx` requests at 32,768 tokens by default. Set `O
 | root | `npm start` | Runs the server and the Vite dev server together |
 | `server/` | `npm start` | API only, on `PORT` (default 3000) |
 | `openai-vue-app/` | `npm run dev` | App only, on 5173 |
-| `openai-vue-app/` | `npm test` | Runs the regression tests: document extraction, providers and Ollama, stream handling, clipboard, saved conversations. No network or inference |
+| `openai-vue-app/` | `npm test` | Runs the regression tests: document extraction, providers and Ollama, document search, stream handling, clipboard, saved conversations. No network or inference |
 | `openai-vue-app/` | `npm run build` | Production bundle into `dist/` |
 | `openai-vue-app/` | `npm run preview` | Serves the built bundle |
 
@@ -188,7 +190,7 @@ RAG defaults (chunk size, overlap, top-k, similarity floor, token budget) are in
 
 Conversations, generated images and document embeddings all live in your browser's IndexedDB (`PLBChatDB` and `embeddingsDB`) — there is no database on the server and no user accounts. The server holds the API key, forwards requests, and stores nothing.
 
-Chat history, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Image and embedding requests go to OpenAI. Clearing site data deletes the local history irreversibly.
+Chat history, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Image and embedding requests go to OpenAI, including your question when document search is on. Clearing site data deletes the local history irreversibly.
 
 ## Notes and limits
 

@@ -120,7 +120,7 @@
                                     <small v-else-if="discovering" role="status">Loading models…</small>
                                     <small v-else-if="pendingProvider !== provider">Choose a model to switch providers.</small>
                                     <small v-if="pendingProvider !== 'openai'" class="d-block">
-                                        Text chat only. Refresh to check loaded models.
+                                        Chat and document search. Refresh to check loaded models.
                                     </small>
                                 </div>
                                 <div class="model-control-section">
@@ -512,9 +512,21 @@
                                         </button>
                                     </li>
                                     <li>
-                                        <button class="dropdown-item" type="button" :disabled="isOllama"
+                                        <button class="dropdown-item" type="button"
                                             @click="embedFileInput?.click()">
                                             <i class="bi bi-file-earmark-arrow-up me-2"></i>Add files for embeddings
+                                        </button>
+                                    </li>
+                                    <li v-if="isOllama">
+                                        <button class="dropdown-item d-flex align-items-center justify-content-between"
+                                            type="button" :disabled="!hasEnabledSources"
+                                            :aria-pressed="String(searchWithOllama)"
+                                            @click="setSearchWithOllama(!searchWithOllama)">
+                                            <span>
+                                                <i class="bi bi-search me-2"></i>Search my documents
+                                                <small class="d-block ms-4">Sends each question to OpenAI to be embedded</small>
+                                            </span>
+                                            <i v-if="searchWithOllama" class="bi bi-check2 websearch-check"></i>
                                         </button>
                                     </li>
                                     <li><hr class="dropdown-divider" /></li>
@@ -653,7 +665,8 @@
                         </span>
                         <span v-if="hasEmbeddings">
                             <i class="bi bi-database"></i>
-                            {{ enabledSources.length }}/{{ ragSources.length }} embedded
+                            {{ enabledSources.length }}/{{ ragSources.length }} embedded<template
+                                v-if="isOllama"> · search {{ canSearchDocuments ? 'on' : 'off' }}</template>
                         </span>
                     </small>
                     <small id="messageCount" style="color: var(--text-muted)">{{ messages.length }} messages</small>
@@ -829,7 +842,7 @@ import {
     IMAGE_QUALITIES,
 } from '@/composables/useImageSettings.js'
 import { extractTextFromFile, isSupportedDocument, getBaseName, DOC_ACCEPT } from '@/utils/documents.js'
-import { selectHistoryForRequest, estimateTokens, estimateContextUsage, nextHistoryRatio } from '@/composables/useTokens.js'
+import { selectHistoryForRequest, getRetrievalRoom, MIN_RETRIEVAL_TOKENS, estimateTokens, estimateContextUsage, nextHistoryRatio } from '@/composables/useTokens.js'
 import { vBsTooltip } from '@/directives/vBsTooltip.js'
 import BaseModal from '@/components/BaseModal.vue'
 import ConnectionSettings from '@/components/ConnectionSettings.vue'
@@ -929,6 +942,8 @@ const {
     busy: ragBusy,
     progress: ragProgress,
     lastResolvedRagTokens,
+    searchWithOllama,
+    setSearchWithOllama,
     hasEmbeddings,
     hasEnabledSources,
     init: initRag,
@@ -1007,8 +1022,12 @@ const providerLabel = computed(
     () => providers.value.find((p) => p.id === provider.value)?.label || 'Unavailable profile',
 )
 
-// Web search, images and retrieval are OpenAI-only, so none of their state may
-// carry over to the next provider.
+const canSearchDocuments = computed(
+    () => hasEnabledSources.value && (!isOllama.value || searchWithOllama.value),
+)
+
+// Web search and images are OpenAI-only, so their state may not carry over to
+// the next provider.
 watch(provider, () => {
     clearPromptMode()
     lastResolvedRagTokens.value = 0
@@ -1718,7 +1737,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         ollamaBudget: ollamaBudget.value,
     }
     const useWebSearch = isWebSearchMode.value
-    const searchable = selection.provider === 'openai' && hasEnabledSources.value
+    let searchable = canSearchDocuments.value
     const sendingStatus = `Sending to ${providerLabel.value}...`
     status.value = sendingStatus
 
@@ -1736,13 +1755,41 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
     // query. That is why the model is also given search_documents: it can
     // re-run the search with better phrasing when this comes back thin.
     let ragContext = ''
-    let turnCitations = []
+    const turnCitations = []
+
+    // Only a local model's context is small enough for search results to crowd
+    // out the rest. Half is kept back for searches the model runs itself.
+    let retrievalRoom = isOllama.value
+        ? getRetrievalRoom({
+              ...budgetOptions(),
+              historyTokens: selected.tokens,
+              ratio: getEstimatorRatio(),
+          })
+        : Infinity
+
+    if (searchable && retrievalRoom / 2 < MIN_RETRIEVAL_TOKENS) {
+        searchable = false
+        showToast(
+            'No room left in the context to search your documents. Raise it in Connections or start a new chat.',
+            { type: 'warning' },
+        )
+    }
 
     if (searchable) {
         status.value = 'Searching documents...'
-        const retrieved = await safeRetrieve(prompt)
+        const retrieved = await safeRetrieve(prompt, {
+            budgetTokens: Math.min(ragSettings.budgetTokens, retrievalRoom / 2),
+        })
+
+        if (retrieved.error) {
+            // The model's own searches would fail the same way.
+            searchable = false
+            showToast(`Answering without your documents: ${retrieved.error}`, { type: 'warning' })
+        }
+
         ragContext = retrieved.context
-        turnCitations = retrieved.citations || []
+        turnCitations.push(...retrieved.citations)
+        retrievalRoom -= retrieved.tokens || 0
     } else {
         // No retrieval this turn, so nothing stale should be left behind for
         // the context widget to report either.
@@ -1761,6 +1808,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
             docContext: docContext.value,
             docName: docName.value,
             ragContext,
+            documentSources: searchable ? enabledSources.value : [],
             // Only offered when there is something to search; advertising it
             // over an empty index just invites a wasted round trip.
             enableDocumentSearch: searchable,
@@ -1771,8 +1819,27 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
                 status.value = 'Searching documents...'
             },
             onToolCall: async (name, args) => {
-                if (name === 'search_documents') return searchDocuments(args)
-                return { ok: false, error: `Unknown tool: ${name}` }
+                if (name !== 'search_documents') {
+                    return { ok: false, error: `Unknown tool: ${name}` }
+                }
+
+                if (retrievalRoom < MIN_RETRIEVAL_TOKENS) {
+                    return {
+                        ok: false,
+                        error: 'No room is left for more search results. Answer from what you already have.',
+                    }
+                }
+
+                const result = await searchDocuments(args, {
+                    known: turnCitations,
+                    maxTokens: retrievalRoom,
+                })
+
+                const isNew = (c) => !turnCitations.some((known) => known.idx === c.idx)
+                turnCitations.push(...(result.snippets || []).filter(isNew))
+                retrievalRoom -= estimateTokens(result.context)
+
+                return result
             },
             onDelta: (text) => {
                 // Only the raw text is set; the directive renders it
@@ -1800,7 +1867,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         // Injected documents and web results are billed as input but are not part
         // of selected.tokens. Don't attribute their cost to ordinary messages
         // when calibrating the history meter.
-        const hasExtraInput = docContext.value || ragContext || useWebSearch
+        const hasExtraInput = docContext.value || searchable || useWebSearch
 
         if (modelId && !hasExtraInput && !result.aborted) {
             estimatorRatio[modelId] = nextHistoryRatio(

@@ -15,6 +15,7 @@ import { chunkTextByTokens, sliceByTokenEstimate, estimateTokens, cosineSim } fr
 
 const RAG_SETTINGS_KEY = 'chatApp.ragSettings'
 const ENABLED_SOURCES_KEY = 'chatApp.enabledRagSources'
+const OLLAMA_SEARCH_KEY = 'chatApp.ollamaDocumentSearch'
 
 // Saved overrides win over these presets, which means editing a preset does
 // nothing for anyone who has ever opened the RAG settings modal --
@@ -69,6 +70,17 @@ const progress = ref('')
 // What the last retrieval actually cost, so the context budget can account for
 // RAG without guessing.
 const lastResolvedRagTokens = ref(0)
+// Searching embeds the question, and that goes to OpenAI. A chat with a local
+// model sends nothing there otherwise, so it has to be switched on.
+const searchWithOllama = ref(false)
+
+const readSearchWithOllama = () => {
+    try {
+        return localStorage.getItem(OLLAMA_SEARCH_KEY) === 'true'
+    } catch {
+        return false
+    }
+}
 
 const loadStoredSettings = () => {
     try {
@@ -162,12 +174,23 @@ export const useRag = () => {
 
     const init = async () => {
         Object.assign(settings, loadStoredSettings())
+        searchWithOllama.value = readSearchWithOllama()
         await refreshSources()
     }
 
     const updateSettings = (partial) => {
         Object.assign(settings, normalizeRagSettings({ ...settings, ...partial }))
         persistSettings()
+    }
+
+    const setSearchWithOllama = (on) => {
+        searchWithOllama.value = on
+
+        try {
+            localStorage.setItem(OLLAMA_SEARCH_KEY, String(on))
+        } catch (err) {
+            console.warn('Failed to save the document search setting:', err)
+        }
     }
 
     const setEnabledSources = (names) => {
@@ -276,6 +299,9 @@ export const useRag = () => {
             minSnippetTokens = settings.minSnippetTokens,
             sources: requestedSources = enabledSources.value,
             maxChunksPerSource = 2,
+            // Citations the model already has from this turn. Numbering carries
+            // on from them, so [1] never means two different passages.
+            known = [],
         } = options
 
         // An explicit empty list means "search nothing", not "search everything".
@@ -338,6 +364,7 @@ export const useRag = () => {
         const blocks = []
         const citations = []
         let usedTokens = 0
+        let nextIdx = Math.max(0, ...known.map((c) => c.idx)) + 1
 
         for (let i = 0; i < scored.length; i++) {
             const s = scored[i]
@@ -350,14 +377,18 @@ export const useRag = () => {
 
             if (!snippet) continue
 
+            const { source, chunkIndex } = s.vector.metadata
+            const seen = known.find((c) => c.source === source && c.chunkIndex === chunkIndex)
+            const idx = seen ? seen.idx : nextIdx++
+
             blocks.push(
-                `[${i + 1}] (source: ${s.vector.metadata.source}, chunk: ${s.vector.metadata.chunkIndex}, score: ${s.similarity.toFixed(3)})\n${snippet}`,
+                `[${idx}] (source: ${source}, chunk: ${chunkIndex}, score: ${s.similarity.toFixed(3)})\n${snippet}`,
             )
 
             citations.push({
-                idx: i + 1,
-                source: s.vector.metadata.source,
-                chunkIndex: s.vector.metadata.chunkIndex,
+                idx,
+                source,
+                chunkIndex,
                 similarity: s.similarity,
             })
 
@@ -380,7 +411,7 @@ export const useRag = () => {
             console.warn('RAG retrieval failed, continuing without embeddings:', err)
             lastResolvedRagTokens.value = 0
 
-            return { context: '', citations: [] }
+            return { context: '', citations: [], error: err.message }
         }
     }
 
@@ -426,7 +457,12 @@ export const useRag = () => {
         return { reason: 'ok', available, sources: matched }
     }
 
-    const searchDocuments = async ({ query, sources: requested, top_k: topK } = {}) => {
+    // `known` is the turn's citations so far and `maxTokens` what its context
+    // still has room for.
+    const searchDocuments = async (
+        { query, sources: requested, top_k: topK } = {},
+        { known = [], maxTokens = Infinity } = {},
+    ) => {
         const text = typeof query === 'string' ? query.trim() : ''
 
         if (!text) return { ok: false, error: 'A non-empty query is required.' }
@@ -476,7 +512,8 @@ export const useRag = () => {
         const result = await retrieve(text, {
             topK: limit,
             sources: resolved.sources,
-            budgetTokens: Math.min(settings.budgetTokens, 6000),
+            budgetTokens: Math.min(settings.budgetTokens, 6000, maxTokens),
+            known,
         })
 
         if (!result.citations.length) {
@@ -506,6 +543,8 @@ export const useRag = () => {
         busy,
         progress,
         lastResolvedRagTokens,
+        searchWithOllama,
+        setSearchWithOllama,
         hasEmbeddings,
         hasEnabledSources,
         init,

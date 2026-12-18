@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 // Ollama client: discovery, inspection, streaming chat and titles, spoken over
 // Ollama's native API. Profiles are read from the environment on each call
 // because dotenv.config() runs after this module is loaded.
@@ -101,10 +103,13 @@ const request = async (provider, path, body, signal) => {
     })
 
     if (!response.ok) {
-        await response.body?.cancel()
-        throw new OllamaError(
+        const reason = await response.text().catch(() => '')
+        const error = new OllamaError(
             `Ollama returned HTTP ${response.status}. Check the model tag and Ollama logs.`,
         )
+        error.toolsUnsupported =
+            response.status === 400 && /does not support.*\btools\b/i.test(reason)
+        throw error
     }
 
     return response
@@ -237,6 +242,67 @@ export const ollamaTitle = async (provider, model, messages, options) => {
     return (await response.json()).message?.content
 }
 
+// --- Tools ---
+
+// Restates one of our tools for Ollama, which has no strict mode: an argument
+// that may be null there is simply optional here. Local models follow a plain
+// type more reliably than a list of types, and some templates cannot print one.
+export const toOllamaTool = ({ name, description, parameters }) => {
+    const properties = {}
+    const required = []
+
+    for (const [key, schema] of Object.entries(parameters.properties)) {
+        const types = [schema.type].flat()
+
+        properties[key] = { ...schema, type: types.find((type) => type !== 'null') }
+        if (!types.includes('null')) required.push(key)
+    }
+
+    return {
+        type: 'function',
+        function: { name, description, parameters: { type: 'object', properties, required } },
+    }
+}
+
+const isToolCall = (call) =>
+    typeof call?.function?.name === 'string' && typeof call.function.arguments === 'object'
+
+// Ollama keeps nothing between requests, so the client sends back every tool
+// round of the turn: the model's own message, then one result per call.
+// Returns null when they are not in that shape.
+export const readToolMessages = (messages = []) => {
+    if (!Array.isArray(messages)) return null
+
+    const rounds = []
+
+    for (const m of messages) {
+        if (typeof m?.content !== 'string') return null
+
+        if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.every(isToolCall)) {
+            rounds.push({
+                role: 'assistant',
+                content: m.content,
+                // Reasoning models expect to see why they made the call.
+                ...(typeof m.thinking === 'string' ? { thinking: m.thinking } : {}),
+                tool_calls: m.tool_calls,
+            })
+        } else if (m.role === 'tool' && typeof m.tool_name === 'string') {
+            rounds.push({
+                role: 'tool',
+                tool_name: m.tool_name,
+                tool_call_id: String(m.tool_call_id),
+                content: m.content,
+            })
+        } else {
+            return null
+        }
+    }
+
+    return rounds
+}
+
+// --- Streaming ---
+
 // Yields one parsed object per NDJSON line, whatever the network chunking.
 async function* readParts(body) {
     let buffer = ''
@@ -252,6 +318,23 @@ async function* readParts(body) {
 
     if (buffer.trim()) yield JSON.parse(buffer)
 }
+
+// The calls in the shape the client reads for OpenAI, and the message they came
+// in, which the client sends back along with the results.
+const toolRound = ({ text, thinking, toolCalls }) => ({
+    output: toolCalls.map(({ id, function: { name, arguments: args } }) => ({
+        type: 'function_call',
+        call_id: id,
+        name,
+        arguments: JSON.stringify(args),
+    })),
+    toolMessage: {
+        role: 'assistant',
+        content: text,
+        ...(thinking ? { thinking } : {}),
+        tool_calls: toolCalls,
+    },
+})
 
 const toMs = (ns) => (Number.isFinite(ns) && ns > 0 ? Math.round(ns / 1e4) / 100 : null)
 
@@ -298,8 +381,12 @@ const describeEmptyAnswer = (part, { sawThinking, options }) => {
 }
 
 // Translates Ollama NDJSON into the same events the existing Vue stream consumes.
-// `think` left undefined is dropped from the request, so the model decides.
-export const streamOllama = async (res, provider, model, messages, options, think) => {
+// `think` left undefined is dropped from the request, so the model decides. A
+// model that cannot call tools gets `messagesWithoutTools` instead.
+export const streamOllama = async (
+    res,
+    { provider, model, messages, options, think, tools, messagesWithoutTools = messages },
+) => {
     const started = Date.now()
     const abort = new AbortController()
     const total = AbortSignal.timeout(TOTAL_TIMEOUT_MS)
@@ -334,19 +421,30 @@ export const streamOllama = async (res, provider, model, messages, options, thin
         })
         progress('waiting')
 
-        const response = await request(
-            provider,
-            'chat',
-            { model, messages, stream: true, think, options },
-            AbortSignal.any([abort.signal, total]),
-        )
+        const signal = AbortSignal.any([abort.signal, total])
+        const ask = (extra) =>
+            request(provider, 'chat', { model, stream: true, think, options, ...extra }, signal)
+
+        let response
+        try {
+            response = await ask({ messages, tools })
+        } catch (err) {
+            // Ollama checks this before it loads anything, so asking again is
+            // cheap, and saves inspecting every model beforehand.
+            if (!tools || !err.toolsUnsupported) throw err
+
+            console.info(`[Ollama:${provider}] ${model} cannot call tools, continuing without`)
+            response = await ask({ messages: messagesWithoutTools })
+        }
 
         clearTimeout(stallTimer)
         stallTimer = startStallTimer(IDLE_TIMEOUT_MS)
         progress('connected')
 
         let hasText = false
-        let sawThinking = false
+        let text = ''
+        let thinking = ''
+        const toolCalls = []
 
         for await (const part of readParts(response.body)) {
             stallTimer.refresh()
@@ -356,7 +454,7 @@ export const streamOllama = async (res, provider, model, messages, options, thin
             }
 
             if (part.message?.thinking) {
-                sawThinking = true
+                thinking += part.message.thinking
                 if (!hasText) progress('thinking')
             }
 
@@ -366,12 +464,22 @@ export const streamOllama = async (res, provider, model, messages, options, thin
                     progress('streaming')
                     hasText = true
                 }
+                text += delta
                 emit({ type: 'response.output_text.delta', delta })
+            }
+
+            for (const call of part.message?.tool_calls || []) {
+                if (tools && isToolCall(call)) {
+                    toolCalls.push({ ...call, id: call.id || `call_${randomUUID()}` })
+                }
             }
 
             if (!part.done) continue
 
-            if (hasText) {
+            // A cut-off round may be missing calls, so it runs none.
+            const runsTools = toolCalls.length > 0 && part.done_reason !== 'length'
+
+            if (hasText || runsTools) {
                 emit({
                     type: 'response.completed',
                     response: {
@@ -379,10 +487,11 @@ export const streamOllama = async (res, provider, model, messages, options, thin
                         truncated: part.done_reason === 'length',
                         outputLimit: options?.num_predict,
                         ...usageReport(part),
+                        ...(runsTools ? toolRound({ text, thinking, toolCalls }) : {}),
                     },
                 })
             } else {
-                const error = describeEmptyAnswer(part, { sawThinking, options })
+                const error = describeEmptyAnswer(part, { sawThinking: !!thinking, options })
                 console.warn(`[Ollama:${provider}] ${error}`)
                 emit({
                     type: 'provider.error',

@@ -30,7 +30,7 @@ const send = async (t, ...parts) => {
                 text += chunk
             },
         })
-        await streamOllama(res, 'local', 'sample', [], {})
+        await streamOllama(res, { provider: 'local', model: 'sample', messages: [], options: {} })
         return new Response(text)
     })
 
