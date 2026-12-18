@@ -92,6 +92,12 @@ export const validThinking = (value) => value === undefined || isThinkingValue(v
 // Marks messages written here, which are safe to show to the user as they are.
 class OllamaError extends Error {}
 
+// The one failure the user can do something about without reading Ollama's logs.
+const explainMemory = (reason) =>
+    /out of memory|requires more system memory/i.test(reason)
+        ? 'Ollama ran out of memory. Try again, or use a smaller model or a shorter question.'
+        : null
+
 const request = async (provider, path, body, signal) => {
     const profile = profiles().find((p) => p.id === provider)
     if (!profile) throw new Error('Unknown Ollama profile')
@@ -109,7 +115,8 @@ const request = async (provider, path, body, signal) => {
     if (!response.ok) {
         const reason = await response.text().catch(() => '')
         const error = new OllamaError(
-            `Ollama returned HTTP ${response.status}. Check the model tag and Ollama logs.`,
+            explainMemory(reason) ??
+                `Ollama returned HTTP ${response.status}. Check the model tag and Ollama logs.`,
         )
         error.status = response.status
         error.tooLong = response.status === 400 && /context length/i.test(reason)
@@ -518,7 +525,10 @@ export const streamOllama = async (
             stallTimer.refresh()
 
             if (part.error) {
-                throw new OllamaError('Ollama reported a generation error. Check the server logs.')
+                throw new OllamaError(
+                    explainMemory(part.error) ??
+                        'Ollama reported a generation error. Check the server logs.',
+                )
             }
 
             if (part.message?.thinking) {

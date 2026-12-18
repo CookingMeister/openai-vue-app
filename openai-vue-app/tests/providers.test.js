@@ -299,6 +299,19 @@ test('thinking-only second turn reports the stop reason and retries only on requ
     assert.deepEqual(sent[1].messages, sent[0].messages)
 })
 
+test('running out of memory is named, while loading and halfway through', async t => {
+    const error = 'an error was encountered while running the model: CUDA error: out of memory'
+    for (const reply of [
+        () => new Response(JSON.stringify({ error })),
+        () => Response.json({ error }, { status: 500 }),
+    ]) {
+        t.mock.method(globalThis, 'fetch', async () => reply())
+        const res = sink()
+        await chat.streamChatCompletion({ body: { ...selection, input } }, res)
+        assert.match(res.text + JSON.stringify(res.data ?? ''), /ran out of memory/)
+    }
+})
+
 test('truncated streams signal a failure instead of silently completing', async t => {
     t.mock.method(globalThis, 'fetch', async () => new Response('{"message":{"content":"partial"}}\n'))
     const res = sink()
