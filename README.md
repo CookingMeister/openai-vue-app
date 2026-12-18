@@ -82,7 +82,13 @@ Then start both processes:
 npm start
 ```
 
-The API listens on `http://localhost:3000` and the app on `http://localhost:5173`, which is the one to open. Vite proxies `/api` through to the server, so there is no CORS hop in development.
+The API listens on `http://localhost:3000` and the app on `http://localhost:5173`, which is the one to open. Vite proxies `/api` through to the server, so the browser only ever talks to one origin.
+
+### Who can call the API
+
+The API has no login, so it only listens on this machine and only answers this app. Requests from other websites, and requests addressed to a domain name rather than `localhost` or an IP address, get a 403. Command-line tools on the same machine still work.
+
+To let other devices call it, set `HOST=0.0.0.0` in `server/.env` and restart. Anyone who can reach that port can then spend your OpenAI credit, so do this only on a network you trust.
 
 ### Ollama (optional)
 
@@ -146,6 +152,7 @@ server/                  Express proxy (MVC)
   routes/                Endpoint definitions
   controllers/           Request/response handling
   services/              OpenAI and Ollama calls, streaming
+  middleware/            Refuses requests from other websites
   config/                Model registry, system prompt, context instructions
   utils/                 History sanitizing, token counting
 ```
