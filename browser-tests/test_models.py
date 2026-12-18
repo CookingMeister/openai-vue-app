@@ -1,9 +1,8 @@
 """The model menu, thinking controls and the Connections dialog."""
 
 import time
-import urllib.request
 
-from support import FAKE_URL, last_chat, received
+from support import last_chat, received, unload_models
 
 # --- Model menu ---
 
@@ -153,9 +152,6 @@ def test_custom_budget_is_saved_and_sent(open_chat):
 
 
 def test_loaded_state_follows_the_server(open_chat):
-    def unload():
-        urllib.request.urlopen(f'{FAKE_URL}/unload').close()
-
     def is_loaded():
         text = panel(chat)
         assert 'checked' in text, 'the time of the check is missing'
@@ -163,7 +159,7 @@ def test_loaded_state_follows_the_server(open_chat):
 
     meter = '[aria-label="Context estimate"]'
 
-    unload()
+    unload_models()
     checks = len(received('PS'))
     chat = open_chat('cold:1')
     assert len(received('PS')) == checks, 'contacted Ollama on startup'
@@ -185,7 +181,7 @@ def test_loaded_state_follows_the_server(open_chat):
     chat.open_connections()
     assert is_loaded(), 'lost by reopening'
 
-    unload()
+    unload_models()
     inspect(chat)
     chat.page.locator('#connectionsModal', has_text='Not loaded').wait_for()
     assert '131,072 context' not in panel(chat)

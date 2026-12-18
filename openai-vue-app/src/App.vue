@@ -642,12 +642,12 @@
                             </div>
 
                             <button id="sendBtn"
-                                :disabled="!isStreaming && (!modelsLoaded || isSending || input.trim().length < 2)"
-                                :class="['btn', 'd-flex', 'align-items-center', 'gap-1', 'control-h-36', isStreaming ? 'btn-danger' : 'btn-primary']"
-                                v-bs-tooltip="isStreaming ? 'Stop (abort current response)' : ''"
+                                :disabled="!canStop && (!modelsLoaded || isSending || input.trim().length < 2)"
+                                :class="['btn', 'd-flex', 'align-items-center', 'gap-1', 'control-h-36', canStop ? 'btn-danger' : 'btn-primary']"
+                                v-bs-tooltip="canStop ? 'Stop (abort current response)' : ''"
                                 @click="onSendOrStop">
-                                <i :class="isStreaming ? 'bi bi-stop-fill' : 'bi bi-send'"></i>
-                                <span>{{ isStreaming ? 'Stop' : 'Send' }}</span>
+                                <i :class="canStop ? 'bi bi-stop-fill' : 'bi bi-send'"></i>
+                                <span>{{ canStop ? 'Stop' : 'Send' }}</span>
                             </button>
                         </div>
                     </div>
@@ -745,7 +745,7 @@
                 </div>
                 <div class="col-6">
                     <label for="ragChunkTokens" class="form-label">Chunk Size (tokens)</label>
-                    <input type="number" class="form-control" id="ragChunkTokens" min="200" max="8192"
+                    <input type="number" class="form-control" id="ragChunkTokens" min="200" :max="MAX_CHUNK_TOKENS"
                         step="20" v-model.number="ragDraft.chunkingTokens" />
                     <div class="form-text">Max tokens per chunk when creating embeddings.</div>
                 </div>
@@ -782,6 +782,7 @@
                                     <small v-if="outdatedSources.includes(src)" class="text-warning">needs re-indexing</small>
                                 </span>
                                 <button type="button" class="btn btn-sm btn-link text-danger p-0 px-1"
+                                    :disabled="ragBusy" :aria-label="`Remove embeddings for ${src}`"
                                     v-bs-tooltip="'Remove embeddings for this file'"
                                     @click="onRemoveSource(src)">
                                     <i class="bi bi-trash"></i>
@@ -823,7 +824,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
+import { ref, shallowRef, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { markdownToHtml, finalizeMarkdown, escapeHtml } from '@/utils/markdown.js'
 import { highlightElement } from '@/utils/prism.js'
 import { renderStreamingMarkdown, resetStreamingRender } from '@/utils/streamingMarkdown.js'
@@ -842,7 +843,7 @@ import {
 import { useConversations } from '@/composables/useConversations.js'
 import { useMessageTree } from '@/composables/useMessageTree.js'
 import { deleteImagesForMessages } from '@/utils/db.js'
-import { useRag } from '@/composables/useRag.js'
+import { MAX_CHUNK_TOKENS, useRag } from '@/composables/useRag.js'
 import { useToasts } from '@/composables/useToasts.js'
 import { useConfirm } from '@/composables/useConfirm.js'
 import {
@@ -923,6 +924,7 @@ const {
     setThinking,
     inspectModel,
     checkRunning,
+    loadModel,
     discoverModels,
 } = useModels()
 
@@ -1124,6 +1126,11 @@ const connectionText = computed(() =>
 // the stretch in the middle that can be stopped. Anything that would change the
 // tree under a turn in progress has to wait for the whole of it.
 const busy = computed(() => isSending.value || isStreaming.value)
+
+// What a turn does before streaming, such as loading the model and searching the
+// documents, can take minutes and is stopped with this.
+const preparation = shallowRef(null)
+const canStop = computed(() => isStreaming.value || !!preparation.value)
 
 const refuseWhileBusy = () => {
     if (!busy.value) return false
@@ -1749,12 +1756,30 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
     const sendingStatus = `Sending to ${providerLabel.value}...`
     status.value = sendingStatus
 
+    preparation.value = new AbortController()
+    const { signal } = preparation.value
+
     // Built excluding the placeholder, so an empty assistant turn is never sent.
-    const selected = selectHistoryForRequest(
-        buildApiHistory(botMsg.id),
-        budgetOptions(),
-        getEstimatorRatio(),
-    )
+    const selectHistory = () =>
+        selectHistoryForRequest(
+            buildApiHistory(botMsg.id),
+            budgetOptions(),
+            getEstimatorRatio(),
+        )
+    let selected = selectHistory()
+
+    // Planned with the fallback, a long chat would lose its history and searches
+    // would seem not to fit. Anything shorter fits either way.
+    if (
+        isOllama.value &&
+        activeModel.value?.contextIsGuess &&
+        (useWebSearch || searchable || selected.dropped)
+    ) {
+        status.value = 'Loading the model...'
+        await loadModel(selection.provider, selection.modelKey, signal)
+        selected = selectHistory()
+    }
+
     const apiInput = [...selected.systems, ...selected.convo]
 
     const modelId = activeModel.value?.id
@@ -1775,30 +1800,29 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
           })
         : Infinity
 
-    if (useWebSearch && isOllama.value) {
+    const noRoom = activeModel.value?.contextIsGuess
+        ? 'the size of the context is not known. Set a custom token budget in Connections.'
+        : 'no room left in the context. Raise it in Connections or start a new chat.'
+
+    if (useWebSearch && isOllama.value && !signal.aborted) {
         retrievalRoom -= WEB_SEARCH_OVERHEAD
 
         if (retrievalRoom < MIN_WEB_SEARCH_TOKENS) {
             useWebSearch = false
-            showToast(
-                'Answering without web search: no room left in the context. Raise it in Connections or start a new chat.',
-                { type: 'warning' },
-            )
+            showToast(`Answering without web search: ${noRoom}`, { type: 'warning' })
         }
     }
 
-    if (searchable && retrievalRoom / 2 < MIN_RETRIEVAL_TOKENS) {
+    if (searchable && !signal.aborted && retrievalRoom / 2 < MIN_RETRIEVAL_TOKENS) {
         searchable = false
-        showToast(
-            'No room left in the context to search your documents. Raise it in Connections or start a new chat.',
-            { type: 'warning' },
-        )
+        showToast(`Answering without your documents: ${noRoom}`, { type: 'warning' })
     }
 
-    if (searchable) {
+    if (searchable && !signal.aborted) {
         status.value = 'Searching documents...'
         const retrieved = await safeRetrieve(prompt, {
             budgetTokens: Math.min(ragSettings.budgetTokens, retrievalRoom / 2),
+            signal,
         })
 
         if (retrieved.error) {
@@ -1825,9 +1849,13 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
     const tools = {}
 
     if (searchable) {
-        tools.search_documents = async (args, { maxTokens }) => {
+        tools.search_documents = async (args, { maxTokens, signal }) => {
             showStatus('Searching documents...')
-            const result = await searchDocuments(args, { known: turnCitations, maxTokens })
+            const result = await searchDocuments(args, {
+                known: turnCitations,
+                maxTokens,
+                signal,
+            })
 
             const isNew = (c) => !turnCitations.some((known) => known.idx === c.idx)
             turnCitations.push(...(result.snippets || []).filter(isNew))
@@ -1851,6 +1879,8 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         tools.read_web_page = web.readPage
     }
 
+    preparation.value = null
+
     try {
         status.value = sendingStatus
 
@@ -1869,6 +1899,13 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
             enableDocumentSearch: searchable,
             onProviderStatus: (stage) => {
                 status.value = PROVIDER_STAGES[stage] || sendingStatus
+            },
+            signal,
+            // Ollama gets the model's thinking and calls back with the results, so
+            // they take up room as well.
+            onToolRound: ({ thinking = '', content, tool_calls: calls }) => {
+                retrievalRoom -= estimateTokens(`${thinking} ${content} ${JSON.stringify(calls)}`)
+                return retrievalRoom >= MIN_RETRIEVAL_TOKENS
             },
             onToolCall: async (name, args, signal) => {
                 if (!Object.hasOwn(tools, name)) {
@@ -2323,7 +2360,7 @@ async function onDeleteAllEmbeddings() {
         showToast(message, { type: 'success' })
     } catch (err) {
         console.error('Failed to clear embeddings:', err)
-        showToast('Failed to clear embeddings', { type: 'error' })
+        showToast(`Failed to clear embeddings: ${err.message}`, { type: 'error' })
     }
 }
 
@@ -2342,7 +2379,7 @@ async function onRemoveSource(name) {
         showToast(`Removed embeddings for ${name}`, { type: 'success' })
     } catch (err) {
         console.error('Failed to remove embeddings:', err)
-        showToast(`Failed to remove embeddings for ${name}`, { type: 'error' })
+        showToast(`Failed to remove embeddings for ${name}: ${err.message}`, { type: 'error' })
     }
 }
 
@@ -2508,6 +2545,11 @@ function showEmptyChat() {
 }
 
 async function onSendOrStop() {
+    if (preparation.value) {
+        preparation.value.abort()
+        return
+    }
+
     if (isStreaming.value) {
         await stopStream()
         return

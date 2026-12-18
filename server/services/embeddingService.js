@@ -1,3 +1,4 @@
+import { closedSignal } from '../utils/closedSignal.js'
 import { embed } from './ollama.js'
 
 // Embeddings are made on this machine, whichever provider answers the chat, so
@@ -18,6 +19,9 @@ const MAX_BATCH = 64
 const describeFailure = (err) => {
     if (err.status === 404) {
         return `Document search needs the embedding model. Run: ollama pull ${EMBEDDING_MODEL}`
+    }
+    if (err.tooLong) {
+        return 'A passage is too long for the embedding model. Add the file again, with a smaller Chunk Size in RAG Settings if that is not enough.'
     }
     if (err.status) return `Ollama could not embed the text (HTTP ${err.status}). Check its logs.`
     if (err.name === 'TimeoutError') return 'Ollama took too long to embed the text.'
@@ -44,11 +48,15 @@ const createEmbeddings = async (req, res) => {
     }
 
     const name = title.replace(/\s+/g, ' ').trim()
+    const signal = closedSignal(res)
 
     try {
         const embeddings = await embed(
             EMBEDDING_MODEL,
             input.map((text) => PROMPTS[kind](text, name)),
+            // The start of a very long question is enough to search with, but a
+            // document with parts missing must not pass for a complete one.
+            { truncate: kind === 'query', signal },
         )
 
         // The client pairs these with its chunks by position.
@@ -59,6 +67,8 @@ const createEmbeddings = async (req, res) => {
 
         res.json({ model: EMBEDDING_MODEL, embeddings })
     } catch (err) {
+        if (signal.aborted) return
+
         console.warn('[Embeddings]', err.message)
         res.status(502).json({ error: describeFailure(err) })
     }

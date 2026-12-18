@@ -1,6 +1,7 @@
 """What the tests share: the page, and what reached the fake services."""
 
 import json
+import urllib.request
 
 FAKE_PORT, BACKEND_PORT, APP_PORT = 11499, 3999, 5199
 FAKE_URL = f'http://127.0.0.1:{FAKE_PORT}'
@@ -9,9 +10,11 @@ APP_URL = f'http://127.0.0.1:{APP_PORT}/'
 
 EMBEDDING_MODEL = 'embeddinggemma-2:270m'
 
-# Enough context for web results. Without a budget, a model that is not loaded is
-# planned at 4,096 tokens.
+# Enough context for web results.
 ROOMY = {'contextWindow': 65536, 'defaultMax': 2048, 'setContext': False}
+
+# Too little for them.
+CRAMPED = {'contextWindow': 4096, 'defaultMax': 1024, 'setContext': False}
 
 # Set when the services start.
 fake_log = None
@@ -197,7 +200,11 @@ def add_document(chat, text=RATES, name='rates.txt'):
     chat.page.locator('#docStatus', has_text='1/1 embedded').wait_for()
 
 
-# --- What the fake services received ---
+# --- The fake services ---
+
+
+def unload_models():
+    urllib.request.urlopen(f'{FAKE_URL}/unload').close()
 
 
 def received(kind):

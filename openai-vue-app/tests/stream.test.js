@@ -22,6 +22,14 @@ test('a finished answer resolves with its text and usage', async (t) => {
     assert.equal(result.stats.truncated, undefined)
 })
 
+test('a turn stopped before it was sent is not sent', async (t) => {
+    t.mock.method(globalThis, 'fetch', () => assert.fail('must not be called'))
+
+    const result = await useChatStream().send({ input: [], signal: AbortSignal.abort() })
+    assert.equal(result.aborted, true)
+    assert.equal(result.text, '')
+})
+
 test('failures inside the stream are errors, not empty answers', async (t) => {
     const failed = { type: 'response.failed', response: { error: { message: 'overloaded' } } }
 

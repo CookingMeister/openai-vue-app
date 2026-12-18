@@ -1,9 +1,9 @@
 // Token estimation and history budgeting
-// countWords/estimateTokens are duplicated in server/utils/tokens.js -- see the
+// measureText/estimateTokens are duplicated in server/utils/tokens.js -- see the
 // note there for why. The two must stay identical.
 
-// The set matched by \s in a JS regex, so word counting is identical to a
-// split(/\s+/) count.
+// The set matched by \s in a JS regex, so words are the same as those of a
+// split(/\s+/).
 const isWhitespaceCode = (code) =>
     code === 0x20 || // space -- first because it dominates real text
     (code >= 0x09 && code <= 0x0d) || // tab, LF, VT, FF, CR
@@ -18,32 +18,65 @@ const isWhitespaceCode = (code) =>
     code === 0xa0 ||
     code === 0x1680
 
-// Counts whitespace-delimited runs in one pass, over a window of the string.
+// Characters of scripts written without spaces, such as Chinese and Japanese, and
+// halves of emoji: about a token each.
+const FIRST_WIDE_CODE = 0x2e80
+
+// Longer than nearly every word. What goes past this is a long number, a key or
+// the like, where a token covers far fewer characters.
+const ORDINARY_WORD = 12
+
+const isSymbolCode = (code) =>
+    code < 0x80 &&
+    !((code >= 0x61 && code <= 0x7a) || (code >= 0x41 && code <= 0x5a) || (code >= 0x30 && code <= 0x39))
+
+// Measures text in tenths of a token, in one pass over a window of the string:
+// 1.3 tokens per word, and more for what is not made of ordinary words, such as
+// the parts of code and addresses between symbols. Counting words alone took a
+// page of compact JSON or Chinese for a token or two.
 //
-// The obvious spelling -- text.trim().split(/\s+/).length -- allocates a copy
-// of the string plus one string per word. estimateTokens runs over every
-// history message on each keystroke, so at 200k chars that would be ~70k
-// short-lived strings per keypress.
-export const countWords = (text, end = text.length) => {
-    let words = 0
-    let inWord = false
+// Whole tenths, so that the measures of two parts add up to exactly that of
+// both joined by whitespace. No copies or strings per word: this runs over every
+// history message on each keystroke.
+export const measureText = (text, end = text.length) => {
+    let tenths = 0
+    let run = 0
+    let previous = 0
 
     for (let i = 0; i < end; i += 1) {
-        if (isWhitespaceCode(text.charCodeAt(i))) {
-            inWord = false
-        } else if (!inWord) {
-            inWord = true
-            words += 1
+        const code = text.charCodeAt(i)
+
+        if (isWhitespaceCode(code)) {
+            run = 0
+        } else if (code >= FIRST_WIDE_CODE) {
+            run = 0
+            tenths += 10
+        } else {
+            run += 1
+
+            if (run === 1) {
+                tenths += 13
+            } else if (isSymbolCode(previous) && code !== previous) {
+                // Not for a line of dashes, which is cheap.
+                tenths += 8
+                run = 2
+            } else if (run > ORDINARY_WORD) {
+                tenths += 4
+            }
         }
+
+        previous = code
     }
 
-    return words
+    return tenths
 }
+
+const toTokens = (tenths) => (tenths > 0 ? Math.max(1, Math.round(tenths / 10)) : 0)
 
 export const estimateTokens = (text) => {
     if (!text) return 0
     const str = typeof text === 'string' ? text : String(text)
-    return Math.max(1, Math.round(countWords(str) * 1.3))
+    return Math.max(1, toTokens(measureText(str)))
 }
 
 // Per-message cost including the framing the API adds around each turn.
@@ -208,7 +241,9 @@ export const selectHistoryForRequest = (history = [], budgetOptions = {}, ratio 
 // Same result estimateTokens would give for text.slice(0, end), without
 // materialising the prefix.
 const estimatePrefixTokens = (text, end) =>
-    end <= 0 ? 0 : Math.max(1, Math.round(countWords(text, end) * 1.3))
+    end <= 0 ? 0 : Math.max(1, toTokens(measureText(text, end)))
+
+const splitsPair = (text, at) => /[\uD800-\uDBFF]/.test(text.charAt(at - 1))
 
 // Longest prefix that fits the budget, found by binary search on the estimate.
 export const sliceByTokenEstimate = (text, maxTokens) => {
@@ -229,21 +264,32 @@ export const sliceByTokenEstimate = (text, maxTokens) => {
         }
     }
 
-    return text.slice(0, ans)
+    // Not between the two halves of an emoji.
+    return text.slice(0, ans > 1 && splitsPair(text, ans) ? ans - 1 : ans)
 }
 
-// What estimateTokens would return for a string containing `words` words.
-//
-// Word counts are additive across any whitespace join, but token counts are
-// not -- rounding makes estimate(a) + estimate(b) differ from estimate(a+b).
-// So the running counters below track words and convert only at the end.
-const tokensFromWords = (words) => (words > 0 ? Math.max(1, Math.round(words * 1.3)) : 0)
+// The same from the other end: the longest tail that fits.
+const sliceTailByTokenEstimate = (text, maxTokens) => {
+    let lo = 0
+    let hi = text.length
+
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1
+
+        if (estimateTokens(text.slice(mid)) <= maxTokens) hi = mid
+        else lo = mid + 1
+    }
+
+    return text.slice(splitsPair(text, lo) ? lo + 1 : lo)
+}
 
 // The pass below carries four pieces of mutable state: the finished chunks,
-// the parts of the chunk being built, its running token count, and the word
-// count those parts add up to. They are held in one object so the
-// paragraph/line/word helpers can share them.
-const createChunkState = () => ({ chunks: [], parts: [], tokens: 0, words: 0 })
+// the parts of the chunk being built, its running token count, and what those
+// parts measure. Measures are additive across any whitespace join, but token
+// counts are not -- rounding makes estimate(a) + estimate(b) differ from
+// estimate(a+b) -- so the measure is tracked and converted only at the end. They
+// are held in one object so the paragraph/line/word helpers can share them.
+const createChunkState = () => ({ chunks: [], parts: [], tokens: 0, tenths: 0 })
 
 const flushChunk = (state) => {
     if (state.parts.length === 0) return
@@ -251,46 +297,66 @@ const flushChunk = (state) => {
     state.chunks.push({ text: state.parts.join('\n\n').trim(), tokens: state.tokens })
     state.parts = []
     state.tokens = 0
-    state.words = 0
+    state.tenths = 0
 }
 
-// Adds a part and re-measures. Joining introduces separators but no new words,
-// so the measure is the running word count converted to tokens -- identical to
-// re-tokenizing the whole join, without paying for that on every append.
+// Adds a part and re-measures. Joining only introduces whitespace, so the
+// running measure converted to tokens is identical to re-tokenizing the whole
+// join, without paying for that on every append.
 const appendPart = (state, part) => {
     state.parts.push(part)
-    state.words += countWords(part)
-    state.tokens = tokensFromWords(state.words)
+    state.tenths += measureText(part)
+    state.tokens = toTokens(state.tenths)
+}
+
+// The words of a line, with any that is over the budget by itself cut up: a
+// paragraph of Chinese or a minified file is one enormous "word".
+function* wordsWithin(line, max) {
+    // Measuring all that is left for every piece would take minutes on a large
+    // minified file. This is more than fits of nearly any text.
+    const longest = max * 8
+
+    for (const word of line.split(/\s+/)) {
+        let rest = word
+
+        while (rest.length > ORDINARY_WORD) {
+            const piece = sliceByTokenEstimate(rest.slice(0, longest), max)
+            yield piece
+            rest = rest.slice(piece.length)
+        }
+
+        if (rest) yield rest
+    }
 }
 
 // Last resort: a single line over the budget, broken into runs of words.
 const pushWordChunks = (line, max, chunks) => {
     let buf = []
-    let bufWords = 0
+    let tenths = 0
 
-    for (const w of line.split(/\s+/)) {
-        // Each split piece is one word, except the empty string a leading
-        // separator produces, which is none.
-        const wordCount = countWords(w)
-
-        if (tokensFromWords(bufWords) + tokensFromWords(wordCount) > max) {
-            chunks.push({ text: buf.join(' '), tokens: tokensFromWords(bufWords) })
-            buf = [w]
-            bufWords = wordCount
-        } else {
-            buf.push(w)
-            bufWords += wordCount
-        }
+    const flush = () => {
+        if (buf.length) chunks.push({ text: buf.join(' '), tokens: toTokens(tenths) })
+        buf = []
+        tenths = 0
     }
 
-    if (buf.length) {
-        chunks.push({ text: buf.join(' '), tokens: tokensFromWords(bufWords) })
+    for (const word of wordsWithin(line, max)) {
+        const size = measureText(word)
+
+        if (toTokens(tenths) + toTokens(size) > max) flush()
+        buf.push(word)
+        tenths += size
     }
+
+    flush()
 }
 
 // A paragraph over the budget: pack its lines, emitting whatever has
 // accumulated whenever the next line would overflow.
 const addOversizedParagraph = (paragraph, max, state) => {
+    // What is open came before it, and has no room for it either.
+    flushChunk(state)
+
     const lines = paragraph
         .split('\n')
         .map((l) => l.trim())
@@ -331,7 +397,7 @@ const addOversizedParagraph = (paragraph, max, state) => {
 //
 // This keeps its own token arithmetic -- a running sum plus 2 per separator,
 // deliberately a slight overestimate -- rather than the exact join measure
-// appendPart uses. Only the word count is shared, so an appendPart call later
+// appendPart uses. Only the measure is shared, so an appendPart call later
 // in the same chunk still measures the whole buffer correctly.
 const addParagraph = (paragraph, tokens, max, state) => {
     if (state.tokens + tokens + 2 > max) {
@@ -342,7 +408,7 @@ const addParagraph = (paragraph, tokens, max, state) => {
     }
 
     state.parts.push(paragraph)
-    state.words += countWords(paragraph)
+    state.tenths += measureText(paragraph)
 }
 
 // Prefix each chunk with the tail of the previous one so context carries over
@@ -354,7 +420,13 @@ const applyChunkOverlap = (chunks, overlapTokens) => {
         if (idx === 0) return { text: chunk.text, tokens: estimateTokens(chunk.text) }
 
         const prevWords = arr[idx - 1].text.split(/\s+/).filter(Boolean)
-        const text = `${prevWords.slice(-takeWords).join(' ')}\n\n${chunk.text}`
+        const tail = prevWords.slice(-takeWords).join(' ')
+        // A few long words are fine, but one can also be most of a chunk.
+        const overlap =
+            estimateTokens(tail) > overlapTokens * 1.5
+                ? sliceTailByTokenEstimate(tail, overlapTokens)
+                : tail
+        const text = `${overlap}\n\n${chunk.text}`
 
         return { text, tokens: estimateTokens(text) }
     })

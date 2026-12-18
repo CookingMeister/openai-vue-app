@@ -99,7 +99,7 @@ Open the model menu, choose a provider to list installed models, then click a mo
 
 **Connections** (plug icon or model menu) lets you switch profiles, type a model tag offline or explicitly test the connection to list models. Opening and saving this panel never probes Ollama. URLs are read-only in the browser: the backend accepts configured profiles, not arbitrary destinations. Ollama uses `/api/tags` for discovery and `/api/chat` for streaming text and titles.
 
-Discovery also checks `/api/ps` for loaded models. Use **Inspect model** in Connections to read a single model's configured context, advertised maximum and thinking capability from `/api/show`. The result is remembered in this browser until you inspect the model again. Load state is a snapshot, shown with the time it was checked. It is read again after every reply, inspection, connection test and menu refresh, but never on startup or on a timer, so a model that Ollama has since unloaded still shows as loaded until the next check.
+Discovery also checks `/api/ps` for loaded models. Use **Inspect model** in Connections to read a single model's configured context, advertised maximum and thinking capability from `/api/show`. The result is remembered in this browser until you inspect the model again. Load state is a snapshot, shown with the time it was checked. It is read again after every reply, inspection, connection test and menu refresh, but never on startup or on a timer, so a model that Ollama has since unloaded still shows as loaded until the next check. If the context of a model is still unknown when a question needs it, for a search or a long chat, the app loads the model first and reads it then.
 
 For history planning the app prefers a custom budget, then the loaded runtime context, then an inspected `num_ctx`, then a 4,096-token fallback. The advertised maximum alone never determines the budget. Automatic planning reserves up to 1,024 tokens for output and leaves Ollama's settings alone. Custom budgets are saved in this browser per profile and model. Max output sets `num_predict` for chat. Context affects history planning only unless **Request this context size from Ollama** is checked. That option sends `num_ctx` for chat and titles and may reload the model or increase memory use. Uncheck **Custom token budget** and save to reset.
 
@@ -121,7 +121,7 @@ ollama pull embeddinggemma-2:270m
 
 It runs on the CPU, so it takes no GPU memory from the chat model. A question takes well under a second once the model is loaded; indexing is slower, at roughly a second per 500-token chunk on an older 4-core desktop.
 
-The model is told the names of the files ticked in RAG Settings, so it can search for "this file" without asking which one. Those names and the passages that match go to the provider you are chatting with. A model that cannot call tools still gets the passages that match your question; it just cannot search again in its own words. With Ollama, results are limited to what fits in the model's context, so a 4,096-token context leaves room for only a few passages.
+The model is told the names of the files ticked in RAG Settings, so it can search for "this file" without asking which one. Those names and the passages that match go to the provider you are chatting with. A model that cannot call tools still gets the passages that match your question; it just cannot search again in its own words. With Ollama, results are limited to what fits in the model's context, counting the model's own thinking between searches, so a 4,096-token context leaves room for only a few passages.
 
 Files indexed with another embedding model are not searched until you click **Re-index** at the bottom of the page. The stored text is used, so the original files are not needed.
 
@@ -244,7 +244,7 @@ Chat history, attached text and title prompts go to the selected provider. Switc
 - pdf.js, mammoth and Prism grammars load from a CDN on first use rather than being bundled — the app needs network access for those features the first time. All are pinned by version; the pdf.js and mammoth scripts are also checked against SRI hashes.
 - PDF extraction currently uses PDF.js `3.11.174` with `isEvalSupported: false`, the documented mitigation for [CVE-2024-4367](https://github.com/advisories/GHSA-wgrm-67xf-hhpq). This is a mitigation, not a library upgrade; moving to a supported PDF.js release still requires migrating the script loader and worker together. SRI verifies downloaded bytes but does not make an older version vulnerability-free.
 - Document extraction regression tests use Node's test runner and jsdom. Run `npm test --prefix openai-vue-app`; they cover HTML titles, text boundaries, nested lists/tables, code formatting, content preservation through chunk preparation, and PDF extraction with eval disabled, without calling OpenAI.
-- Re-embed previously indexed HTML files to apply extraction improvements; existing stored chunks are not rebuilt automatically.
+- Re-embed previously indexed HTML files to apply extraction improvements, and files with little whitespace, such as compact JSON or Chinese text, to have them split into chunks of the right size. Existing stored chunks are not rebuilt automatically.
 
 ## License
 

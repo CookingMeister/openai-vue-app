@@ -20,7 +20,9 @@ const MODELS = [
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const record = (kind, data = '') => console.log(`${kind} ${JSON.stringify(data)}`)
 
-let coldIsLoaded = false
+// Models that report their context once they are loaded, and which of them are.
+const CONTEXTS = { 'cold:1': 131072, 'web:1': 65536 }
+const loaded = new Set()
 
 // --- Ollama ---
 
@@ -39,11 +41,14 @@ const DEFAULT_DESCRIPTION = {
 
 const toolResults = (messages) => messages.filter((m) => m.role === 'tool').length
 
+const isAsked = ({ messages }, text) => messages.some((m) => m.role === 'user' && m.content.includes(text))
+
 const searchDocuments = (body, write) => {
     const done = toolResults(body.messages)
 
     if (body.tools && (body.model === 'loop:1' || !done)) {
-        write({ message: { thinking: 'hm', content: done ? '' : 'Let me check.' } })
+        const thinking = isAsked(body, 'think hard') ? 'hm '.repeat(1200) : 'hm'
+        write({ message: { thinking, content: done ? '' : 'Let me check.' } })
         write(toolCall('search_documents', { query: `beta ${done}` }))
     } else {
         write({ message: { content: `Final answer [1] after ${done}` } })
@@ -89,7 +94,7 @@ const toolCall = (name, args) => ({
 })
 
 const chat = async (body, res, json) => {
-    if (body.model === 'cold:1') coldIsLoaded = true
+    loaded.add(body.model)
     if (!body.stream) return json({ message: { content: 'Fake title' } })
 
     record('CHAT', body)
@@ -181,13 +186,20 @@ const exa = async ({ params }, res, json) => {
 const routes = {
     '/exa': exa,
     '/api/chat': chat,
+    '/api/generate': ({ model }, res, json) => {
+        record('LOAD', model)
+        loaded.add(model)
+        json({ done: true, done_reason: 'load' })
+    },
     '/api/tags': (body, res, json) => json({ models: MODELS.map((name) => ({ name })) }),
     '/api/ps': (body, res, json) => {
         record('PS')
         json({
             models: [
                 { name: 'ok:1', context_length: 65536 },
-                ...(coldIsLoaded ? [{ name: 'cold:1', context_length: 131072 }] : []),
+                ...Object.entries(CONTEXTS)
+                    .filter(([name]) => loaded.has(name))
+                    .map(([name, context]) => ({ name, context_length: context })),
             ],
         })
     },
@@ -198,7 +210,7 @@ const routes = {
     },
     // Only for the tests: what Ollama does to a model left idle.
     '/unload': (body, res, json) => {
-        coldIsLoaded = false
+        loaded.clear()
         json({})
     },
 }

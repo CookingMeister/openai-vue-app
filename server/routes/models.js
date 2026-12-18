@@ -7,5 +7,6 @@ router.get('/', modelController.handleList)
 router.get('/:provider', modelController.handleDiscover)
 router.get('/:provider/running', modelController.handleRunning)
 router.post('/:provider/inspect', modelController.handleInspect)
+router.post('/:provider/load', modelController.handleLoad)
 
 export default router

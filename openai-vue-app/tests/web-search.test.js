@@ -138,6 +138,42 @@ test('a model can open what it found or was given, but not an address it made up
     assert.equal(requests.length, count)
 })
 
+test('pasted links are read whole, without the sentence around them', async (t) => {
+    const opened = []
+    serve(t, (url, body) => {
+        opened.push(body.urls[0])
+        return Response.json({ results: [{ title: 'A page', url: body.urls[0], text: 'Text' }] })
+    })
+
+    for (const [text, url] of [
+        ['summarise https://en.wikipedia.org/wiki/Vue_(framework)', 'https://en.wikipedia.org/wiki/Vue_(framework)'],
+        ['(see https://example.com/a).', 'https://example.com/a'],
+        ['(see https://example.com/a_(b)), ok?', 'https://example.com/a_(b)'],
+        ["'https://example.com/it's'", "https://example.com/it's"],
+        ['[a](https://example.com/b)', 'https://example.com/b'],
+        ['[https://example.com/c](https://example.com/d)', 'https://example.com/d'],
+        [`https://example.com/e${'.'.repeat(50000)}`, 'https://example.com/e'],
+        ['**https://example.com/list?ids[]=1**', 'https://example.com/list?ids[]=1'],
+    ]) {
+        const { readPage } = createWebTools({ citations: [], userText: text })
+        const { result } = await readPage({ url }, room)
+        assert.ok(result.ok, `${text.slice(0, 80)}: ${result.error}`)
+        assert.equal(opened.at(-1), url)
+    }
+})
+
+test('a query that is too long can be tried again shorter', async (t) => {
+    const requests = serve(t, () => found('https://a.example/'))
+    const failures = []
+    const { search } = createWebTools({ citations: [], onSearchFailed: (r) => failures.push(r) })
+
+    const { result } = await search({ query: 'log '.repeat(300) }, room)
+    assert.match(result.error, /too long/)
+    assert.equal(requests.length, 0)
+    assert.ok((await search({ query: 'short' }, room)).result.ok)
+    assert.deepEqual(failures, [])
+})
+
 test('a failed search is reported once and not tried again', async (t) => {
     for (const [status, expected] of [[401, /EXA_API_KEY/], [402, /no credit/], [429, /too many/], [500, /HTTP 500/]]) {
         const requests = serve(t, () => new Response('{}', { status }))

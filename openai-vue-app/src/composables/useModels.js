@@ -116,6 +116,8 @@ export const withDetails = (model, details) => {
         ...model,
         details,
         contextWindow,
+        // Whether the context is only the fallback, which can be far too low.
+        contextIsGuess: model.runtimeContext == null && details?.configuredContext == null,
         defaultMax: Math.min(RESERVED_OUTPUT, Math.floor(contextWindow / 2)),
     }
 }
@@ -196,6 +198,25 @@ const checkRunning = async (id, signal) => {
 
     updateListed(id, (m) => withRunning(m, id, running))
     return running
+}
+
+// Loads a model to learn the context it gets. A failure is left to the question
+// that follows, which meets the same one and can explain it.
+const loadModel = async (id, tag, signal) => {
+    try {
+        const res = await fetch(`/api/models/${encodeURIComponent(id)}/load`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: tag }),
+            signal,
+        })
+        if (!res.ok) return
+
+        const { running } = await res.json()
+        updateListed(id, (m) => withRunning(m, id, running ?? null))
+    } catch (err) {
+        if (!signal?.aborted) console.warn('Failed to load the model:', err)
+    }
 }
 
 const listModels = async (id, signal) => {
@@ -327,7 +348,9 @@ export const useModels = () => {
 
     const activeModel = computed(() => {
         const model = findModel(currentModelKey.value)
-        return ollamaBudget.value ? { ...model, ...ollamaBudget.value } : model
+        return ollamaBudget.value
+            ? { ...model, ...ollamaBudget.value, contextIsGuess: false }
+            : model
     })
 
     const reasoningOptions = computed(() => activeModel.value?.reasoningOptions ?? null)
@@ -452,6 +475,7 @@ export const useModels = () => {
         listModels,
         inspectModel,
         checkRunning,
+        loadModel,
         discoverModels,
         savedBudget,
         applyConnection,

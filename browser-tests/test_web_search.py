@@ -2,7 +2,7 @@
 
 import time
 
-from support import ROOMY, WATCH_STATUS, last_chat, received
+from support import CRAMPED, ROOMY, WATCH_STATUS, last_chat, received, unload_models
 
 
 def test_search_open_and_list_the_cited_pages(open_chat):
@@ -51,8 +51,20 @@ def test_free_limit_is_explained_and_still_answered(open_chat):
     assert 'The search failed.' in chat.answers()[-1]
 
 
-def test_small_context_answers_without_searching(open_chat):
+def test_first_question_to_a_model_that_is_not_loaded_can_search(open_chat):
+    unload_models()
     chat = open_chat('web:1')
+    loads = len(received('LOAD'))
+    chat.switch_on('Web Search')
+    chat.ask_and_wait('what is new')
+    assert chat.page.locator('a.citation-chip').count() == 2
+    assert chat.page.locator('.toast').count() == 0
+    chat.ask_and_wait('and what else')
+    assert len(received('LOAD')) == loads + 1, 'loaded again though the context is known'
+
+
+def test_small_context_answers_without_searching(open_chat):
+    chat = open_chat('web:1', CRAMPED)
     chat.switch_on('Web Search')
     before = len(received('EXA'))
     chat.ask('what is new')
