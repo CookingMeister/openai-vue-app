@@ -83,6 +83,15 @@ export const estimateMessageTokensWithOverhead = (message, ratio = 1) => {
     return Math.round(raw * ratio)
 }
 
+// Server usage includes the system prompt. Short histories are too sensitive
+// to differences between the prompt estimate and the model's tokenizer.
+export const nextHistoryRatio = (previous, estimated, actual, systemTokens) => {
+    const raw = estimated / previous
+    const observed = actual - systemTokens
+    if (raw < 256 || !Number.isFinite(observed) || observed <= 0) return previous
+    return Math.min(4, Math.max(0.25, previous * 0.7 + (observed / raw) * 0.3))
+}
+
 // Headroom left for the reply, tool framing, and estimator error.
 export const CONTEXT_SAFETY_MARGIN = 8000
 
@@ -106,7 +115,7 @@ export const getHistoryTokenBudget = ({
         Number(systemPromptTokens) -
         Number(docTokens) -
         Number(ragTokens) -
-        CONTEXT_SAFETY_MARGIN
+        Math.min(CONTEXT_SAFETY_MARGIN, Math.ceil(Number(contextWindow) / 10))
 
     const cap = Number.isFinite(+historyTokenCap) ? +historyTokenCap : 100000
 

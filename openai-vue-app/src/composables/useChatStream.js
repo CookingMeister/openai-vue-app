@@ -68,6 +68,12 @@ export const useChatStream = () => {
                 continue
             }
 
+            if (parsed.type === 'provider.status') state.onProviderStatus?.(parsed.stage)
+            if (parsed.type === 'provider.error') {
+                const error = new Error(parsed.error)
+                error.retryWithoutThinking = parsed.retryWithoutThinking === true
+                throw error
+            }
             if (parsed.type === 'response.output_text.delta' && parsed.delta) {
                 state.text += parsed.delta
                 onDelta?.(state.text, parsed.delta)
@@ -77,6 +83,10 @@ export const useChatStream = () => {
             if (parsed.type === 'response.completed') {
                 const usage = parsed.response?.usage
                 const stats = state.stats
+                if (parsed.response?.truncated === true) {
+                    stats.truncated = true
+                    stats.outputLimit = parsed.response.outputLimit ?? null
+                }
 
                 if (usage) {
                     // The prompt estimator only ever sizes the first request,
@@ -126,6 +136,9 @@ export const useChatStream = () => {
     const send = async ({
         input,
         modelKey,
+        provider = 'openai',
+        ollamaBudget,
+        disableThinking,
         reasoning = null,
         useWebSearch = false,
         enableDocumentSearch = false,
@@ -137,8 +150,10 @@ export const useChatStream = () => {
         onDelta = null,
         onToolCall = null,
         onToolStatus = null,
+        onProviderStatus = null,
     }) => {
         const state = {
+            onProviderStatus,
             text: '',
             responseId: null,
             functionCalls: [],
@@ -167,6 +182,9 @@ export const useChatStream = () => {
                 body: JSON.stringify({
                     input: roundInput,
                     modelKey,
+                    provider,
+                    ollamaBudget,
+                    disableThinking,
                     reasoning,
                     useWebSearch,
                     enableDocumentSearch,
@@ -218,7 +236,11 @@ export const useChatStream = () => {
                 }
             }
 
+            controller.signal.throwIfAborted()
             if (buffer.trim()) handleChunk(buffer, state, onDelta)
+            if (provider !== 'openai' && !state.stats.completedAt) {
+                throw new Error('The chat connection closed before Ollama finished.')
+            }
 
             const calls = state.functionCalls
 

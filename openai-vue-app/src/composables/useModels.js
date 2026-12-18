@@ -7,6 +7,75 @@ import { ref, computed, reactive } from 'vue'
 const REASONING_STORAGE_KEY = 'chatApp.reasoningLevels'
 
 const models = ref([])
+const providers = ref([])
+const provider = ref('openai')
+const pendingProvider = ref('openai')
+const discovering = ref(false)
+const discoveryError = ref('')
+const choices = ref([])
+const preference = 'chatApp.providerModel'
+let cloudModels = []
+
+// Metadata is for planning only. Never send num_ctx merely because a model
+// advertises a large context, and never persist transient load state.
+export function withDetails(model, details) {
+    const contextWindow = model.runtimeContext ?? details?.configuredContext ?? 4096
+    return { ...model, details, contextWindow, defaultMax: Math.min(1024, Math.floor(contextWindow / 2)) }
+}
+
+function localModel(id, running, details) {
+    const loaded = running?.find(m => m.name === id)
+    return withDetails({ key: id, id, label: id,
+        loaded: running ? !!loaded : null, runtimeContext: loaded?.contextWindow ?? null }, details)
+}
+const budgets = reactive(new Map())
+const budgetKey = (id, model) => `chatApp.ollamaBudget:${id}:${model}`
+
+function savedBudget(id, model) {
+    const key = budgetKey(id, model)
+    if (budgets.has(key)) return budgets.get(key)
+    try {
+        const saved = JSON.parse(localStorage.getItem(key))
+        if (Number.isInteger(saved?.contextWindow) && Number.isInteger(saved?.defaultMax) &&
+            typeof saved?.setContext === 'boolean') {
+            const { contextWindow, defaultMax, setContext } = saved
+            return { contextWindow, defaultMax, setContext }
+        }
+    } catch { /* Storage may be unavailable. */ }
+}
+
+async function listModels(id, signal) {
+    if (id === 'openai') return cloudModels
+    const res = await fetch(`/api/models/${encodeURIComponent(id)}`, { signal })
+    const data = await res.json()
+    if (!res.ok) throw new Error(data.error || 'Discovery failed')
+    return data.models.map(name => {
+        const details = id === provider.value ? models.value.find(m => m.key === name)?.details : undefined
+        return localModel(name, data.running, details)
+    })
+}
+
+async function discoverModels(id) {
+    if (discovering.value) return
+    pendingProvider.value = id
+    discoveryError.value = ''
+    choices.value = []
+    discovering.value = true
+    try {
+        const list = await listModels(id)
+        // A refresh updates the active meter without switching the selected tag.
+        if (id === provider.value && id !== 'openai') {
+            const current = currentModelKey.value
+            models.value = list.some(m => m.key === current) ? list : [localModel(current), ...list]
+        }
+        choices.value = list
+        if (!choices.value.length) discoveryError.value = 'No installed models found.'
+    } catch (err) {
+        discoveryError.value = err.message
+    } finally {
+        discovering.value = false
+    }
+}
 const registry = reactive({
     defaultModelKey: null,
     historyTokenCap: 100000,
@@ -57,7 +126,10 @@ export const useModels = () => {
 
             const data = await res.json()
 
-            models.value = data.models || []
+            providers.value = data.providers || [{ id: 'openai', label: 'OpenAI' }]
+            registry.ollamaLimits = data.ollamaLimits
+            cloudModels = data.models || []
+            models.value = cloudModels
             registry.defaultModelKey = data.defaultModelKey
             registry.historyTokenCap = data.historyTokenCap ?? 100000
             registry.systemPromptTokens = data.systemPromptTokens ?? 0
@@ -69,6 +141,19 @@ export const useModels = () => {
                 currentModelKey.value = data.defaultModelKey
             }
 
+            // Restore the selection without probing an inference server on startup.
+            try {
+                const saved = JSON.parse(localStorage.getItem(preference))
+                if (saved?.key && saved.provider !== 'openai') {
+                    provider.value = saved.provider
+                    models.value = [localModel(saved.key)]
+                    currentModelKey.value = saved.key
+                } else if (cloudModels.some(m => m.key === saved?.key)) {
+                    currentModelKey.value = saved.key
+                }
+            } catch { /* Storage may be unavailable. */ }
+            pendingProvider.value = provider.value
+            choices.value = models.value
             loaded.value = true
             return models.value
         })().catch((err) => {
@@ -80,7 +165,12 @@ export const useModels = () => {
         return loadPromise
     }
 
-    const activeModel = computed(() => findModel(currentModelKey.value))
+    const ollamaBudget = computed(() => provider.value === 'openai' ? undefined :
+        savedBudget(provider.value, currentModelKey.value))
+    const activeModel = computed(() => {
+        const model = findModel(currentModelKey.value)
+        return ollamaBudget.value ? { ...model, ...ollamaBudget.value } : model
+    })
 
     const reasoningOptions = computed(() => activeModel.value?.reasoningOptions ?? null)
 
@@ -120,15 +210,39 @@ export const useModels = () => {
     }
 
     const setModel = (key) => {
-        if (models.value.some((m) => m.key === key)) {
+        if (choices.value.some((m) => m.key === key)) {
+            provider.value = pendingProvider.value
+            models.value = choices.value
             currentModelKey.value = key
+            try {
+                localStorage.setItem(preference, JSON.stringify({ provider: provider.value, key }))
+            } catch { /* Session-only selection. */ }
         }
+    }
+
+    // Only commit a modal draft on Save. Testing a profile must not reroute chat.
+    const applyConnection = (id, key, available, budget) => {
+        if (id !== 'openai') {
+            const storageKey = budgetKey(id, key)
+            budgets.set(storageKey, budget ? { ...budget } : undefined)
+            try {
+                if (budget) localStorage.setItem(storageKey, JSON.stringify(budget))
+                else localStorage.removeItem(storageKey)
+            } catch { /* Session-only preference. */ }
+        }
+        pendingProvider.value = id
+        discoveryError.value = ''
+        choices.value = id === 'openai' ? cloudModels :
+            available.some(m => m.key === key) ? available : [localModel(key), ...available]
+        setModel(key)
     }
 
     const reasoningLabel = (effort) => registry.reasoningLabels[effort] || effort
 
     return {
-        models,
+        models, providers, provider, pendingProvider, choices, discovering, discoveryError, discoverModels,
+        listModels, savedBudget, applyConnection, ollamaBudget,
+        get cloudModels() { return cloudModels },
         registry,
         loaded,
         loadError,

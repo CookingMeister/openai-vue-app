@@ -4,7 +4,7 @@
 // systemPromptTokens figure returned by GET /api/models.
 
 export const SYSTEM_PROMPT = `
-You are ChatGPT, an expert assistant for a chat application. Your main functions are:
+You are an expert assistant for a chat application. Your main functions are:
 - Providing accurate general knowledge.
 - Offering extensive help with programming, web development, and all major coding languages.
 

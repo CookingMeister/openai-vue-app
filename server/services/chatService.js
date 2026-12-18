@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { generationOptions, streamOllama, validSelection } from './ollama.js'
 
 import { getModel, DEFAULT_MODEL_KEY, MODELS } from '../config/models.js'
 import { SYSTEM_PROMPT } from '../config/systemPrompt.js'
@@ -220,6 +221,18 @@ const streamChatCompletion = async (req, res) => {
     if (!Array.isArray(input) || input.length === 0) {
         res.status(400).json({ error: 'input must be a non-empty array' })
         return
+    }
+
+    const { provider = 'openai' } = req.body
+    if (provider !== 'openai') {
+        if (!validSelection(provider, modelKey) || !req.body.modelKey || previousResponseId || useWebSearch || enableDocumentSearch) {
+            return res.status(400).json({ error: 'Select an available Ollama model and disable OpenAI tools.' })
+        }
+        const options = generationOptions(req.body.ollamaBudget)
+        if (!options) return res.status(400).json({ error: 'Invalid Ollama token budget. Check Connections.' })
+        const history = sanitizeHistoryForOpenAI(input).filter(m => ['user', 'assistant', 'system'].includes(m.role))
+        const messages = buildInput(history, { docContext, docName })
+        return streamOllama(res, provider, modelKey, messages, options, req.body.disableThinking === true)
     }
 
     if (!process.env.OPENAI_API_KEY) {

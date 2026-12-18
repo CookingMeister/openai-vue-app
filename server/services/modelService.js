@@ -7,6 +7,7 @@ import {
     modelsInOrder,
 } from '../config/models.js'
 import { SYSTEM_PROMPT } from '../config/systemPrompt.js'
+import { limits, profiles } from './ollama.js'
 import { estimateTokens } from '../utils/tokens.js'
 
 // The prompt itself stays on the server; the client only needs to know what it
@@ -29,6 +30,12 @@ const toClientModel = ({ key, id, label, order, defaultMax, contextWindow, reaso
 })
 
 const getRegistry = () => ({
+    providers: [{ id: 'openai', label: 'OpenAI' }, ...profiles().map(({ id, label, url }) => ({
+        id, label,
+        // Never publish URL credentials, paths or query strings.
+        origin: URL.canParse(url) ? new URL(url).origin : 'Invalid server URL',
+    }))],
+    ollamaLimits: limits(),
     models: modelsInOrder().map(toClientModel),
     defaultModelKey: DEFAULT_MODEL_KEY,
     historyTokenCap: HISTORY_TOKEN_CAP,

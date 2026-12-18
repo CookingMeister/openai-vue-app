@@ -58,6 +58,11 @@
 
             <div class="sidebar-bottom">
                 <button class="btn btn-outline-secondary sidebar-settings-btn" type="button"
+                    aria-label="Connections" v-bs-tooltip="'Connections'" :disabled="!modelsLoaded || discovering || busy"
+                    @click="showConnections = true">
+                    <i class="bi bi-plug" aria-hidden="true"></i>
+                </button>
+                <button class="btn btn-outline-secondary sidebar-settings-btn" type="button"
                     aria-label="Image Settings" v-bs-tooltip="'Image Settings'" @click="openImageSettings">
                     <i class="bi bi-image" aria-hidden="true"></i>
                 </button>
@@ -95,14 +100,34 @@
                             </button>
 
                             <div class="dropdown-menu dropdown-menu-start shadow-sm model-control-menu">
+                                <div class="model-control-section p-2" @click.stop>
+                                    <label for="provider" class="model-control-section-title">Provider</label>
+                                    <div class="d-flex gap-1">
+                                        <select id="provider" class="form-select form-select-sm" :value="pendingProvider"
+                                            :disabled="discovering || busy" @change="discoverModels($event.target.value)">
+                                            <option v-for="p in providers" :key="p.id" :value="p.id">{{ p.label }}</option>
+                                        </select>
+                                        <button v-if="pendingProvider !== 'openai'" class="btn btn-sm btn-outline-secondary"
+                                            :disabled="discovering || busy" aria-label="Refresh Ollama models"
+                                            @click="discoverModels(pendingProvider)"><i class="bi bi-arrow-clockwise"></i></button>
+                                    </div>
+                                    <small v-if="discoveryError" role="alert" class="text-danger">{{ discoveryError }}</small>
+                                    <small v-else-if="discovering" role="status">Loading models…</small>
+                                    <small v-else-if="pendingProvider !== provider">Choose a model to switch providers.</small>
+                                    <small v-if="pendingProvider !== 'openai'" class="d-block">Text chat only. Refresh to check loaded models.</small>
+                                </div>
                                 <div class="model-control-section">
+                                    <button type="button" class="dropdown-item small" :disabled="discovering || busy"
+                                        @click="showConnections = true"><i class="bi bi-plug me-1"></i>Connections &amp; token budgets</button>
                                     <div class="model-control-section-title">Models</div>
                                     <div class="model-options-list">
-                                        <button v-for="m in models" :key="m.key" type="button"
-                                            :class="['model-option', m.key === currentModelKey ? 'active' : '']"
+                                        <button v-for="m in choices" :key="m.key" type="button" :disabled="busy"
+                                            :class="['model-option', pendingProvider === provider && m.key === currentModelKey ? 'active' : '']"
                                             @click="setModel(m.key)">
-                                            <span class="model-option-title">{{ m.label }}</span>
-                                            <i v-if="m.key === currentModelKey"
+                                            <span class="model-option-title">{{ m.label }}
+                                                <small v-if="m.loaded" class="d-block text-success">Loaded{{ m.runtimeContext ? ` · ${m.runtimeContext.toLocaleString()} context` : '' }}</small>
+                                            </span>
+                                            <i v-if="pendingProvider === provider && m.key === currentModelKey"
                                                 class="bi bi-check2 model-option-check"></i>
                                         </button>
                                     </div>
@@ -127,6 +152,7 @@
 
                                 <div class="model-control-divider"></div>
 
+                                <div v-if="isOllama" class="model-control-section-title text-break">Active: {{ activeModel?.label }}</div>
                                 <div class="model-control-footer">
                                     <div class="model-stat-card">
                                         <div class="model-stat-content">
@@ -138,7 +164,7 @@
                                     </div>
                                     <div class="model-stat-card">
                                         <div class="model-stat-content">
-                                            <span class="model-stat-label">Output</span>
+                                            <span class="model-stat-label">{{ isOllama && !ollamaBudget ? 'Reserved' : 'Output' }}</span>
                                             <span class="model-stat-value">
                                                 {{ formatCompactTokens(activeModel?.defaultMax || 0) }}
                                             </span>
@@ -146,8 +172,11 @@
                                     </div>
                                     <div class="model-stat-card">
                                         <div class="model-stat-content">
-                                            <span class="model-stat-label">Reasoning</span>
-                                            <span class="model-stat-value">
+                                            <span class="model-stat-label">{{ isOllama ? 'Thinking' : 'Reasoning' }}</span>
+                                            <span v-if="isOllama" class="model-stat-value">
+                                                {{ activeModel?.details?.thinking == null ? 'Unknown' : activeModel.details.thinking ? 'Supported' : 'Unlisted' }}
+                                            </span>
+                                            <span v-else class="model-stat-value">
                                                 {{ activeReasoning ? reasoningLabel(activeReasoning) : '--' }}
                                             </span>
                                         </div>
@@ -241,7 +270,8 @@
                                             </output>
                                         </div>
                                         <template v-else-if="msg.streaming">
-                                            <div v-if="!msg.content" class="message-content small">
+                                            <div v-if="!msg.content" class="message-content small" :class="{ 'ollama-wait': isOllama }">
+                                                <span v-if="isOllama" role="status">{{ status }}</span>
                                                 <output class="typing-dots" aria-label="Waiting for response">
                                                     <span class="typing-dot" aria-hidden="true"></span>
                                                     <span class="typing-dot" aria-hidden="true"></span>
@@ -255,6 +285,15 @@
                                             </template>
                                         </template>
                                         <div v-else class="message-content small" v-html="msg.html" v-code-enhance></div>
+                                        <div v-if="msg.stats?.truncated || msg.retryWithoutThinking" class="small mt-2" role="status">
+                                            <span v-if="msg.stats?.truncated" class="text-warning">
+                                                Ollama stopped at a length limit. This answer may be incomplete.
+                                                <span v-if="msg.stats.outputLimit">Max output: {{ msg.stats.outputLimit.toLocaleString() }} tokens.</span>
+                                            </span>
+                                            <button v-if="isOllama && (msg.stats?.model || msg.failedModel) === activeModel?.id"
+                                                type="button" class="btn btn-sm btn-outline-secondary ms-1" :disabled="busy || discovering"
+                                                @click="showConnections = true">Adjust token budget</button>
+                                        </div>
                                         <div v-if="msg.citations?.length" class="response-citations small">
                                             <span class="citations-label">Sources:</span>
                                             <span v-for="c in msg.citations" :key="c.idx" class="citation-chip"
@@ -304,6 +343,9 @@
                                                 :disabled="isStreaming" @click="onRetryMessage(msg)">
                                                 <i class="bi bi-arrow-clockwise"></i>
                                             </button>
+                                            <button v-if="isOllama && msg.retryWithoutThinking" type="button"
+                                                class="btn btn-sm btn-outline-secondary" :disabled="busy"
+                                                @click="onRetryMessage(msg, true)">Retry without thinking</button>
                                             <SurfacePopover v-if="openStatsFor === msg.id && msg.stats"
                                                 class="stats-popover">
                                                 <div class="ui-surface-pop-title">Response stats</div>
@@ -397,7 +439,7 @@
                                 <ul class="dropdown-menu cursor-pointer shadow">
                                     <li>
                                         <button class="dropdown-item d-flex align-items-center justify-content-between"
-                                            type="button" :aria-pressed="String(isWebSearchMode)"
+                                            type="button" :disabled="isOllama" :aria-pressed="String(isWebSearchMode)"
                                             @click="togglePromptMode('web-search')">
                                             <span class="d-flex align-items-center">
                                                 <i class="bi bi-globe me-2"></i>
@@ -409,7 +451,7 @@
                                     <li><hr class="dropdown-divider" /></li>
                                     <li>
                                         <button class="dropdown-item d-flex align-items-center justify-content-between"
-                                            type="button" :aria-pressed="String(isImageMode)"
+                                            type="button" :disabled="isOllama" :aria-pressed="String(isImageMode)"
                                             @click="togglePromptMode('image')">
                                             <span class="d-flex align-items-center">
                                                 <i class="bi bi-image me-2"></i>
@@ -426,7 +468,7 @@
                                         </button>
                                     </li>
                                     <li>
-                                        <button class="dropdown-item" type="button" @click="embedFileInput?.click()">
+                                        <button class="dropdown-item" type="button" :disabled="isOllama" @click="embedFileInput?.click()">
                                             <i class="bi bi-file-earmark-arrow-up me-2"></i>Add files for embeddings
                                         </button>
                                     </li>
@@ -545,7 +587,7 @@
                             </div>
 
                             <button id="sendBtn"
-                                :disabled="!isStreaming && (isSending || input.trim().length < 2)"
+                                :disabled="!isStreaming && (!modelsLoaded || isSending || input.trim().length < 2)"
                                 :class="['btn', 'd-flex', 'align-items-center', 'gap-1', 'control-h-36', isStreaming ? 'btn-danger' : 'btn-primary']"
                                 v-bs-tooltip="isStreaming ? 'Stop (abort current response)' : ''"
                                 @click="onSendOrStop">
@@ -591,6 +633,8 @@
                 </button>
             </template>
         </BaseModal>
+
+        <ConnectionSettings v-if="showConnections" @close="showConnections = false" />
 
         <BaseModal v-if="showImageSettings" id="imageSettingsModal" title="Image Settings" title-tag="h6"
             as="form" @close="showImageSettings = false" @submit="applyImageSettings">
@@ -718,6 +762,7 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
+import { messageCopyText, writeClipboard } from '@/utils/clipboard.js'
 import { markdownToHtml, finalizeMarkdown, escapeHtml } from '@/utils/markdown.js'
 import { highlightElement } from '@/utils/prism.js'
 import { renderStreamingMarkdown, resetStreamingRender } from '@/utils/streamingMarkdown.js'
@@ -737,9 +782,10 @@ import {
     IMAGE_QUALITIES,
 } from '@/composables/useImageSettings.js'
 import { extractTextFromFile, isSupportedDocument, getBaseName, DOC_ACCEPT } from '@/utils/documents.js'
-import { selectHistoryForRequest, estimateTokens, estimateContextUsage } from '@/composables/useTokens.js'
+import { selectHistoryForRequest, estimateTokens, estimateContextUsage, nextHistoryRatio } from '@/composables/useTokens.js'
 import { vBsTooltip } from '@/directives/vBsTooltip.js'
 import BaseModal from '@/components/BaseModal.vue'
+import ConnectionSettings from '@/components/ConnectionSettings.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import SurfacePopover from '@/components/SurfacePopover.vue'
 
@@ -785,7 +831,7 @@ const editingImage = ref(null)
 const connectionStatus = ref('disconnected')
 
 const {
-    models,
+    providers, provider, pendingProvider, choices, discovering, discoveryError, discoverModels, ollamaBudget,
     registry,
     loaded: modelsLoaded,
     currentModelKey,
@@ -900,6 +946,12 @@ const IMAGE_PLACEHOLDER = 'Describe your image ...'
 const IMAGE_EDIT_PLACEHOLDER = 'Describe the change to this image ...'
 
 const activePromptMode = ref(null)
+const isOllama = computed(() => provider.value !== 'openai')
+const providerLabel = computed(() => providers.value.find(p => p.id === provider.value)?.label || 'Unavailable profile')
+watch(provider, () => {
+    activePromptMode.value = null
+    clearImageEdit()
+})
 
 const isImageMode = computed(() => activePromptMode.value === PROMPT_MODES.IMAGE)
 const isWebSearchMode = computed(() => activePromptMode.value === PROMPT_MODES.WEB_SEARCH)
@@ -938,17 +990,6 @@ const renameTargetId = ref(null)
 const estimatorRatio = reactive({})
 
 const getEstimatorRatio = () => estimatorRatio[activeModel.value?.id] || 1
-
-const calibrateEstimator = (modelId, estimated, actual) => {
-    if (!modelId || !estimated || !actual) return
-
-    const next = actual / estimated
-    if (!Number.isFinite(next) || next <= 0) return
-
-    // Smooth rather than snap, so one unusual turn cannot swing the budget.
-    const prev = estimatorRatio[modelId] || 1
-    estimatorRatio[modelId] = Math.min(4, Math.max(0.25, prev * 0.7 + next * 0.3))
-}
 
 const vCodeEnhance = {
     mounted(el) { enhanceCodeBlocks(el) },
@@ -1021,6 +1062,7 @@ const formatCompactTokens = (num) => {
 // Subtitle under the model name. Models without a reasoning parameter show
 // their context window instead, so the line is never blank.
 const modelMetaLine = computed(() => {
+    if (isOllama.value) return providerLabel.value
     if (!activeModel.value) return ''
 
     return activeReasoning.value
@@ -1353,6 +1395,7 @@ const isImagePending = (msg) => !!msg.isImage && !msg.imageUrl && !msg.html
 // Refining is an ordinary prompt: the button only says which image it applies
 // to, then the textarea is used exactly as it is for anything else.
 function beginImageEdit(imageInfo) {
+    if (isOllama.value) return showToast('Select OpenAI to edit images.')
     if (!imageInfo) return
 
     editingImage.value = imageInfo
@@ -1428,6 +1471,7 @@ async function requestImageEdit(instruction, target) {
 // caption, which for a refinement is the subject and the instruction run
 // together. That still produces a picture.
 async function retryImageMessage(botMsg, userMsg) {
+    if (isOllama.value) return showToast('Select OpenAI to retry images.')
     if (busy.value) {
         showToast('Already working. Please wait for the current request.', { type: 'warning' })
         return
@@ -1515,9 +1559,12 @@ const persistCurrentConversation = async () => {
 // Runs one assistant turn against an existing placeholder bubble. Shared by
 // the normal send path, retry, and edit-and-resend, all of which differ only in
 // how the history ahead of the turn was assembled.
-async function runTurn({ prompt, botMsg }) {
+async function runTurn({ prompt, botMsg, disableThinking }) {
+    if (!modelsLoaded.value) return showToast('Wait for the model list to load.')
     connectionStatus.value = 'connecting'
-    status.value = 'Sending to OpenAI...'
+    const selection = { provider: provider.value, modelKey: currentModelKey.value, ollamaBudget: ollamaBudget.value }
+    const sendingStatus = `Sending to ${providerLabel.value}...`
+    status.value = sendingStatus
 
     // Built excluding the placeholder, so an empty assistant turn is never sent.
     const selected = selectHistoryForRequest(
@@ -1538,7 +1585,7 @@ async function runTurn({ prompt, botMsg }) {
     // that never retrieved anything.
     let turnCitations = []
 
-    if (hasEnabledSources.value) {
+    if (selection.provider === 'openai' && hasEnabledSources.value) {
         status.value = 'Searching documents...'
         const retrieved = await safeRetrieve(prompt)
         ragContext = retrieved.context
@@ -1551,11 +1598,12 @@ async function runTurn({ prompt, botMsg }) {
     }
 
     try {
-        status.value = 'Sending to OpenAI...'
+        status.value = sendingStatus
 
         const result = await streamSend({
             input: apiInput,
-            modelKey: currentModelKey.value,
+            ...selection,
+            disableThinking,
             reasoning: activeReasoning.value,
             useWebSearch: isWebSearchMode.value,
             docContext: docContext.value,
@@ -1563,7 +1611,15 @@ async function runTurn({ prompt, botMsg }) {
             ragContext,
             // Only offered when there is something to search; advertising it
             // over an empty index just invites a wasted round trip.
-            enableDocumentSearch: hasEnabledSources.value,
+            enableDocumentSearch: selection.provider === 'openai' && hasEnabledSources.value,
+            onProviderStatus: stage => {
+                status.value = {
+                    waiting: 'Waiting for Ollama to respond',
+                    connected: 'Ollama connected · waiting for first token',
+                    thinking: 'Ollama is thinking',
+                    streaming: 'Receiving answer from Ollama',
+                }[stage] || sendingStatus
+            },
             onToolStatus: (calls) => {
                 toolStatus.value = calls.map((c) => c.name).join(', ')
                 status.value = 'Searching documents...'
@@ -1596,21 +1652,31 @@ async function runTurn({ prompt, botMsg }) {
         botMsg.citations = turnCitations.length ? [...turnCitations] : null
         toolStatus.value = ''
 
-        calibrateEstimator(modelId, selected.tokens, result.stats.firstRoundInput)
+        // Injected documents aren't part of selected.tokens. Don't attribute
+        // their cost to ordinary messages when calibrating the history meter.
+        if (modelId && !docContext.value && !ragContext && !result.aborted) {
+            estimatorRatio[modelId] = nextHistoryRatio(estimatorRatio[modelId] || 1,
+                selected.tokens, result.stats.firstRoundInput, registry.systemPromptTokens)
+        }
 
         await persistCurrentConversation()
 
         // Fire-and-forget: the title is cosmetic and its model call should not
         // hold up the next message.
-        maybeGenerateTitle().catch((err) => console.warn('Title generation failed:', err))
+        if (!result.aborted && result.text) {
+            maybeGenerateTitle(currentConversationId.value, selection).catch((err) => console.warn('Title generation failed:', err))
+        }
 
-        status.value = result.aborted ? 'Stopped' : 'Response completed'
+        status.value = result.aborted ? 'Stopped' : result.stats.truncated ? 'Stopped at length limit' : 'Response completed'
         connectionStatus.value = 'connected'
     } catch (e) {
         status.value = 'Error: ' + (e.message || 'An unexpected error occurred')
         connectionStatus.value = 'disconnected'
         showToast(e.message || 'An unexpected error occurred', { type: 'error' })
-        botMsg.html = `<span style="color:#dc3545;">Error: ${escapeHtml(e.message)}</span>`
+        botMsg.errorText = status.value
+        botMsg.retryWithoutThinking = e.retryWithoutThinking === true
+        botMsg.failedModel = modelId
+        botMsg.html = `<span style="color:#dc3545;">${escapeHtml(botMsg.errorText)}</span>`
         botMsg.streaming = false
         toolStatus.value = ''
     } finally {
@@ -1638,7 +1704,7 @@ const appendBotPlaceholder = (parentId) =>
     )
 
 async function send() {
-    if (isStreaming.value) return
+    if (!modelsLoaded.value || isStreaming.value) return
 
     const prompt = input.value.trim()
     if (!prompt) return
@@ -1700,10 +1766,8 @@ async function onSelectBranch(msg, delta) {
 }
 
 const copyToClipboard = async (text, label = 'Copied') => {
-    if (!text) return false
-
     try {
-        await navigator.clipboard.writeText(text)
+        await writeClipboard(text)
         showToast(label, { type: 'success', delay: 1500 })
         return true
     } catch (err) {
@@ -1717,7 +1781,7 @@ const copiedMessageId = ref(null)
 let copiedResetTimer = null
 
 const onCopyMessage = async (msg) => {
-    const ok = await copyToClipboard(msg.content, msg.role === 'user' ? 'Prompt copied' : 'Answer copied')
+    const ok = await copyToClipboard(messageCopyText(msg), msg.role === 'user' ? 'Prompt copied' : 'Answer copied')
     if (!ok) return
 
     copiedMessageId.value = msg.id
@@ -1732,7 +1796,7 @@ const onCopyMessage = async (msg) => {
 // previous reply and everything that followed it stay on their own branch, one
 // click away on the switcher, so nothing is discarded and there is nothing to
 // confirm away first.
-async function onRetryMessage(botMsg) {
+async function onRetryMessage(botMsg, disableThinking) {
     if (isStreaming.value) {
         showToast('Already streaming. Please wait or press Stop.', { type: 'warning' })
         return
@@ -1758,7 +1822,7 @@ async function onRetryMessage(botMsg) {
 
     await nextTick()
     scrollToBottom()
-    await runTurn({ prompt: userMsg.content, botMsg: fresh })
+    await runTurn({ prompt: userMsg.content, botMsg: fresh, disableThinking })
 }
 
 // Deletes an exchange: the assistant turn and the user turn it answered, so
@@ -1989,6 +2053,7 @@ async function onRemoveSource(name) {
     }
 }
 
+const showConnections = ref(false)
 const showImageSettings = ref(false)
 const imageDraft = reactive({ ...imageSettings })
 
@@ -2222,11 +2287,11 @@ function enhanceCodeBlocks(el) {
         btn.type = 'button';
         btn.className = 'btn btn-sm btn-outline-secondary copy-btn';
         btn.innerHTML = copyIcon;
-        btn.addEventListener('click', () => {
-            navigator.clipboard.writeText(codeEl.textContent || '').then(() => {
+        btn.addEventListener('click', async () => {
+            if (await copyToClipboard(codeEl.textContent, 'Code copied')) {
                 btn.innerHTML = copiedIcon;
                 setTimeout(() => { btn.innerHTML = copyIcon; }, COPY_FEEDBACK_MS);
-            });
+            }
         });
 
         header.appendChild(label);
@@ -2905,11 +2970,11 @@ main.flex-fill,
 }
 
 .model-stat-card {
-    width: 82px;
-    padding: 4px 8px;
+    min-width: 0;
+    padding: 5px 2px;
     border-radius: var(--radius-sm);
     background: var(--bg-primary);
-    border: 1px solid rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -2928,7 +2993,7 @@ main.flex-fill,
     font-size: 0.675rem;
     letter-spacing: 0.05em;
     text-transform: uppercase;
-    color: var(--text-muted);
+    color: var(--text-secondary);
 }
 
 .model-stat-value {
@@ -3175,6 +3240,17 @@ main.flex-fill,
    first token from making the bubble snap narrow then widen again. */
 .bot-message.streaming .message-content {
     min-width: 4em;
+}
+
+.ollama-wait {
+    display: flex;
+    align-items: center;
+    gap: 0.875rem;
+}
+
+.ollama-wait .typing-dots {
+    flex: none;
+    margin-inline: 0;
 }
 
 .typing-shimmer {
