@@ -308,9 +308,8 @@
                                             </output>
                                         </div>
                                         <template v-else-if="msg.streaming">
-                                            <div v-if="!msg.content"
-                                                :class="['message-content', 'small', isOllama ? 'ollama-wait' : '']">
-                                                <span v-if="isOllama" role="status">{{ status }}</span>
+                                            <!-- What it is waiting for is in the footer's status line. -->
+                                            <div v-if="!msg.content" class="message-content small">
                                                 <output class="typing-dots" aria-label="Waiting for response">
                                                     <span class="typing-dot" aria-hidden="true"></span>
                                                     <span class="typing-dot" aria-hidden="true"></span>
@@ -648,7 +647,7 @@
                 </div>
 
                 <div class="d-flex justify-content-between align-items-center py-2 gap-2 flex-wrap">
-                    <small id="statusText" style="color: var(--text-muted)">
+                    <small id="statusText" role="status" style="color: var(--text-muted)">
                         {{ ragBusy ? ragProgress : status }}
                     </small>
                     <small id="docStatus" style="color: var(--text-muted)">
@@ -3512,17 +3511,6 @@ main.flex-fill,
 .message-error {
     margin: 0.25rem;
     color: var(--text-danger);
-}
-
-.ollama-wait {
-    display: flex;
-    align-items: center;
-    gap: 0.875rem;
-}
-
-.ollama-wait .typing-dots {
-    flex: none;
-    margin-inline: 0;
 }
 
 .typing-shimmer {
