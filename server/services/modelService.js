@@ -8,6 +8,7 @@ import {
 } from '../config/models.js'
 import { SYSTEM_PROMPT } from '../config/systemPrompt.js'
 import { limits, profiles } from './ollama.js'
+import { compatibleProfiles } from './openaiCompatible.js'
 import { estimateTokens } from '../utils/tokens.js'
 
 // The prompt itself stays on the server; the client only needs to know what it
@@ -29,15 +30,22 @@ const toClientModel = ({ key, id, label, order, defaultMax, contextWindow, reaso
     defaultReasoning: defaultReasoning ?? null,
 })
 
+// `server` is what to call it in a sentence. Never publish URL credentials, paths
+// or query strings, or a key.
+const toClientProvider = ({ id, label, url }, server, canSetContext) => ({
+    id,
+    label,
+    server,
+    canSetContext,
+    origin: URL.canParse(url) ? new URL(url).origin : 'Invalid server URL',
+})
+
 const getRegistry = () => ({
     providers: [
-        { id: 'openai', label: 'OpenAI' },
-        ...profiles().map(({ id, label, url }) => ({
-            id,
-            label,
-            // Never publish URL credentials, paths or query strings.
-            origin: URL.canParse(url) ? new URL(url).origin : 'Invalid server URL',
-        })),
+        { id: 'openai', label: 'OpenAI', server: 'OpenAI' },
+        ...profiles().map((p) => toClientProvider(p, 'Ollama', true)),
+        // Their context is fixed when they are started.
+        ...compatibleProfiles().map((p) => toClientProvider(p, p.label, false)),
     ],
     ollamaLimits: limits(),
     models: modelsInOrder().map(toClientModel),

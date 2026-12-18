@@ -1,0 +1,175 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import chat from '../../server/services/chatService.js'
+import models from '../../server/controllers/modelController.js'
+import registry from '../../server/services/modelService.js'
+import title from '../../server/services/titleService.js'
+
+// Servers that speak OpenAI's chat completions API, without any network.
+const KEY = 'sk-never-shown'
+
+const sink = () =>
+    Object.assign(new EventEmitter(), {
+        code: 200, text: '', set() {}, setHeader() {}, end() {},
+        status(code) { this.code = code; return this },
+        json(data) { this.data = data },
+        write(chunk) { this.text += chunk },
+    })
+
+const list = {
+    data: [
+        { id: 'sample', meta: { n_ctx: 8192, n_ctx_train: 32768, reasoning_effort: ['off', 'low'] } },
+        { id: 'other' },
+    ],
+}
+
+// Answers with `reply`, a list of events or a whole Response. Returns the requests.
+const fakeServer = (t, reply = [], models = list) => {
+    process.env.STRATA_REMOTE_URL = 'http://example.invalid:8080/v1/'
+    process.env.STRATA_REMOTE_API_KEY = KEY
+    t.after(() => {
+        delete process.env.STRATA_REMOTE_URL
+        delete process.env.STRATA_REMOTE_API_KEY
+    })
+
+    const requests = []
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+        assert.equal(init.headers.Authorization, `Bearer ${KEY}`)
+        assert.equal(init.redirect, 'error')
+        if (url === 'http://example.invalid:8080/v1/models') return Response.json(models)
+
+        assert.equal(url, 'http://example.invalid:8080/v1/chat/completions')
+        requests.push(JSON.parse(init.body))
+        if (!Array.isArray(reply)) return reply
+
+        const bytes = Buffer.from(
+            reply.map((e) => (typeof e === 'string' ? e : `data: ${JSON.stringify(e)}\n\n`)).join(''),
+        )
+        // One byte at a time, so that every possible split happens.
+        return new Response(new ReadableStream({
+            start(c) {
+                for (const byte of bytes) c.enqueue(Uint8Array.of(byte))
+                c.close()
+            },
+        }))
+    })
+    return requests
+}
+
+const delta = (delta, finish = null) => ({ choices: [{ index: 0, delta, finish_reason: finish }] })
+const piece = (index, fn, id) => delta({ tool_calls: [{ index, id, function: fn }] })
+
+const ask = async (body = {}) => {
+    const res = sink()
+    await chat.streamChatCompletion({
+        body: {
+            provider: 'strata',
+            modelKey: 'sample',
+            input: [{ role: 'user', content: 'Hello' }],
+            ...body,
+        },
+    }, res)
+    const events = res.text.split('\n\n').filter(Boolean).map((frame) => JSON.parse(frame.slice(6)))
+    return { res, events, last: events.at(-1) }
+}
+
+test('text survives any split, and counts may come in a piece of their own', async t => {
+    fakeServer(t, [
+        ': keep-alive\n\n',
+        delta({ role: 'assistant', content: '' }),
+        delta({ reasoning_content: 'private' }),
+        delta({ content: 'Hi ☀' }),
+        delta({}, 'stop'),
+        { choices: [], usage: { prompt_tokens: 9, completion_tokens: 3 } },
+        'data: [DONE]\n\n',
+    ])
+    const { events, last } = await ask()
+
+    assert.equal(events.filter((e) => e.delta).map((e) => e.delta).join(''), 'Hi ☀')
+    assert.deepEqual(last.response.usage, { input_tokens: 9, output_tokens: 3 })
+    assert.deepEqual(last.response.timing, { loadMs: null, promptMs: null, promptTokens: null, outputMs: null })
+    assert.ok(!JSON.stringify(events).includes('private'))
+})
+
+test('broken tool arguments reach the model as an error but not the next request', async t => {
+    fakeServer(t, [
+        piece(0, { name: 'web_search', arguments: '' }, 'a'),
+        piece(0, { arguments: '{"query": ' }),
+        piece(1, { name: 'web_search', arguments: '{"query":"ok"}' }, 'b'),
+        delta({}, 'tool_calls'),
+    ])
+    const { last: { response } } = await ask({ useWebSearch: true })
+
+    assert.deepEqual(response.output.map((c) => [c.call_id, c.arguments]), [
+        ['a', '{"query": '],
+        ['b', '{"query":"ok"}'],
+    ])
+    assert.deepEqual(response.toolMessage.tool_calls.map((c) => c.function.arguments), ['{}', '{"query":"ok"}'])
+})
+
+test('a cut-off round runs no tools, and a stream without an end is a failure', async t => {
+    fakeServer(t, [piece(0, { name: 'web_search', arguments: '{}' }, 'a'), delta({}, 'length')])
+    assert.match((await ask({ useWebSearch: true })).last.error, /length limit/)
+
+    fakeServer(t, [delta({ content: 'Half' })])
+    assert.match((await ask()).last.error, /Strata closed the stream before/)
+})
+
+test('a model or thinking level the server would silently replace is refused first', async t => {
+    const requests = fakeServer(t, [delta({ content: 'Hi' }), delta({}, 'stop')])
+
+    assert.match((await ask({ modelKey: 'other' })).last.error, /no longer offers other/)
+    assert.match((await ask({ think: 'xhigh' })).last.error, /no thinking level "xhigh"/)
+    const res = sink()
+    await title.generateTitle({ body: { provider: 'strata', modelKey: 'other', question: 'Hi' } }, res)
+    assert.equal(res.code, 502)
+    assert.equal(requests.length, 0)
+
+    await ask({ think: 'low' })
+    await ask({ think: false })
+    await ask()
+    assert.deepEqual(requests.map((r) => r.reasoning_effort), ['low', 'none', undefined])
+})
+
+test('a server that does not describe its models is taken at its word', async t => {
+    const requests = fakeServer(t, [delta({ content: 'Hi' }), delta({}, 'stop')], { data: [{ id: 'sample' }] })
+    assert.equal((await ask({ think: 'max' })).last.type, 'response.completed')
+    assert.equal(requests[0].reasoning_effort, 'max')
+
+    const res = sink()
+    await models.handleDiscover({ params: { provider: 'strata' } }, res)
+    assert.deepEqual(res.data, { models: ['sample'], running: [], details: {} })
+})
+
+test('the context cannot be changed, and unfit tool results are refused', async t => {
+    const requests = fakeServer(t)
+    const budget = { contextWindow: 8192, defaultMax: 100 }
+
+    assert.equal((await ask({ ollamaBudget: { ...budget, setContext: true } })).res.code, 400)
+    assert.equal((await ask({ toolMessages: [{ role: 'tool', content: 'x' }] })).res.code, 400)
+    assert.equal(requests.length, 0)
+})
+
+test('failures name the cause and never the key or the server\'s own words', async t => {
+    const failWith = (status, message) =>
+        fakeServer(t, Response.json({ error: { message } }, { status }))
+
+    failWith(401, `wrong key ${KEY}`)
+    const { last } = await ask()
+    assert.match(last.error, /did not accept the API key/)
+    assert.ok(!last.error.includes(KEY))
+    failWith(503, 'loading')
+    assert.match((await ask()).last.error, /busy or still loading/)
+    failWith(400, 'prompt is too long: 9000 tokens, the limit is 8192')
+    assert.match((await ask()).last.error, /too long for the context/)
+    failWith(500, 'private words')
+    assert.match((await ask()).last.error, /HTTP 500/)
+
+    assert.ok(!JSON.stringify(registry.getRegistry()).includes(KEY))
+})
+
+test('without an address there is no such provider', async () => {
+    assert.ok(!registry.getRegistry().providers.some((p) => p.id === 'strata'))
+    assert.equal((await ask()).res.code, 400)
+})

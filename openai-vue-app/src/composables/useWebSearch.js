@@ -1,4 +1,4 @@
-// Web search for Ollama models: what runs when the model calls web_search or
+// Web search for local models: what runs when the model calls web_search or
 // read_web_page. The server passes the requests on to Exa.
 
 import { estimateTokens, sliceByTokenEstimate } from './useTokens.js'

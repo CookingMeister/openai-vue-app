@@ -42,7 +42,8 @@ WATCH_STATUS = """
 
 
 class Chat:
-    def __init__(self, browser, model=None, budget=None):
+    def __init__(self, browser, model=None, budget=None, provider='local'):
+        self.provider = provider
         self.context = browser.new_context(viewport={'width': 1300, 'height': 900})
         self.context.set_default_timeout(10000)
         self.problems = []
@@ -53,7 +54,7 @@ class Chat:
         if model:
             self.use_model(model, first_visit_only=True)
         if budget:
-            self._store_on_load(f'chatApp.ollamaBudget:local:{model}', budget)
+            self._store_on_load(f'chatApp.ollamaBudget:{provider}:{model}', budget)
 
         self.page = self.context.new_page()
         self.page.on('pageerror', lambda error: self.problems.append(str(error)))
@@ -69,7 +70,7 @@ class Chat:
 
     def use_model(self, model, first_visit_only=False):
         """Takes effect when the page is next loaded."""
-        selection = {'provider': 'local', 'key': model}
+        selection = {'provider': self.provider, 'key': model}
         if first_visit_only:
             self._store_on_load('chatApp.providerModel', selection)
         else:
@@ -205,6 +206,11 @@ def add_document(chat, text=RATES, name='rates.txt'):
 
 def unload_models():
     urllib.request.urlopen(f'{FAKE_URL}/unload').close()
+
+
+def set_strata_state(state):
+    body = json.dumps({'state': state}).encode()
+    urllib.request.urlopen(f'{FAKE_URL}/strata-state', data=body).close()
 
 
 def received(kind):

@@ -11,7 +11,7 @@ const MIN_LOAD_MS = 500
 
 // How long the reply took, and how fast it was generated.
 //
-// Ollama times its own work, so its rate leaves out loading, queueing and
+// Local servers time their own work, so their rate leaves out loading, queueing and
 // reading the prompt. Elsewhere the rate divides by model time rather than wall
 // clock, or tool execution between rounds would count against it. Stats
 // without genMs fall back to wall clock.

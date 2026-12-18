@@ -1,6 +1,11 @@
-import { randomUUID } from 'node:crypto'
-
 import { closedSignal } from '../utils/closedSignal.js'
+import {
+    FIRST_DATA_TIMEOUT_MS,
+    ProviderError,
+    newCallId,
+    readLines,
+    streamAnswer,
+} from './localStream.js'
 
 // Ollama client: discovery, inspection, streaming chat and titles, spoken over
 // Ollama's native API. Profiles are read from the environment on each call
@@ -15,17 +20,6 @@ const TITLE_TIMEOUT_MS = 60000
 const TITLE_MAX_TOKENS = 64
 const EMBED_TIMEOUT_MS = 180000
 const EMBED_CONTEXT = 8192
-
-// Ollama sends nothing at all, headers included, until the first token exists.
-// Loading a model, waiting behind another request and reading a long prompt all
-// happen inside that silence, so it is allowed far more time than a gap between
-// tokens. Kept just under the 300 s at which Node's fetch gives up by itself,
-// so the user sees this explanation rather than a bare network error.
-const FIRST_DATA_TIMEOUT_MS = 285000
-const IDLE_TIMEOUT_MS = 120000
-const TOTAL_TIMEOUT_MS = 900000
-
-const DONE_REASONS = ['length', 'stop', 'load', 'unload']
 
 // The browser can select a profile, never a URL.
 export const profiles = () =>
@@ -89,9 +83,6 @@ const isThinkingValue = (value) =>
 
 export const validThinking = (value) => value === undefined || isThinkingValue(value)
 
-// Marks messages written here, which are safe to show to the user as they are.
-class OllamaError extends Error {}
-
 // The one failure the user can do something about without reading Ollama's logs.
 const explainMemory = (reason) =>
     /out of memory|requires more system memory/i.test(reason)
@@ -114,7 +105,7 @@ const request = async (provider, path, body, signal) => {
 
     if (!response.ok) {
         const reason = await response.text().catch(() => '')
-        const error = new OllamaError(
+        const error = new ProviderError(
             explainMemory(reason) ??
                 `Ollama returned HTTP ${response.status}. Check the model tag and Ollama logs.`,
         )
@@ -296,10 +287,10 @@ export const ollamaTitle = async (provider, model, messages, options) => {
 
 // --- Tools ---
 
-// Restates one of our tools for Ollama, which has no strict mode: an argument
+// Restates one of our tools for a local model, without strict mode: an argument
 // that may be null there is simply optional here. Local models follow a plain
 // type more reliably than a list of types, and some templates cannot print one.
-export const toOllamaTool = ({ name, description, parameters }) => {
+export const toPlainTool = ({ name, description, parameters }) => {
     const properties = {}
     const required = []
 
@@ -371,39 +362,6 @@ export const embed = async (model, input, { truncate, signal }) => {
 
 // --- Streaming ---
 
-// Yields one parsed object per NDJSON line, whatever the network chunking.
-async function* readParts(body) {
-    let buffer = ''
-
-    for await (const text of body.pipeThrough(new TextDecoderStream())) {
-        const lines = (buffer + text).split('\n')
-        buffer = lines.pop()
-
-        for (const line of lines) {
-            if (line.trim()) yield JSON.parse(line)
-        }
-    }
-
-    if (buffer.trim()) yield JSON.parse(buffer)
-}
-
-// The calls in the shape the client reads for OpenAI, and the message they came
-// in, which the client sends back along with the results.
-const toolRound = ({ text, thinking, toolCalls }) => ({
-    output: toolCalls.map(({ id, function: { name, arguments: args } }) => ({
-        type: 'function_call',
-        call_id: id,
-        name,
-        arguments: JSON.stringify(args),
-    })),
-    toolMessage: {
-        role: 'assistant',
-        content: text,
-        ...(thinking ? { thinking } : {}),
-        tool_calls: toolCalls,
-    },
-})
-
 const toMs = (ns) => (Number.isFinite(ns) && ns > 0 ? Math.round(ns / 1e4) / 100 : null)
 
 // The closing message's counters, in the shape the client reads for OpenAI plus
@@ -431,176 +389,70 @@ const usageReport = (part) => {
     }
 }
 
-// Why a generation ended without any answer text, in terms the user can act on.
-const describeEmptyAnswer = (part, { sawThinking, options }) => {
-    const reason = DONE_REASONS.includes(part.done_reason) ? part.done_reason : 'unknown'
-    const count = Number.isInteger(part.eval_count) ? part.eval_count : 'unknown'
-    const limit = options?.num_predict ?? 'server default'
+// Ollama answers in NDJSON.
+async function* readParts(body) {
+    for await (const line of readLines(body)) {
+        if (!line.trim()) continue
 
-    const summary = sawThinking
-        ? 'Ollama returned thinking but no answer.'
-        : 'Ollama returned no answer text.'
-    const hint =
-        reason === 'length'
-            ? ' Generation hit a length limit. Check Max output in Connections.'
-            : ''
+        const part = JSON.parse(line)
+        const { thinking, content, tool_calls: calls = [] } = part.message || {}
 
-    return `${summary} Stop reason: ${reason}. Generated tokens: ${count}. Requested output limit: ${limit}.${hint}`
+        yield {
+            error:
+                part.error &&
+                (explainMemory(part.error) ??
+                    'Ollama reported a generation error. Check the server logs.'),
+            thinking,
+            text: content,
+            toolCalls: (calls || []).filter(isToolCall).map((call) => ({
+                name: call.function.name,
+                args: JSON.stringify(call.function.arguments),
+                message: { ...call, id: call.id || newCallId() },
+            })),
+            done: part.done && { reason: part.done_reason, ...usageReport(part) },
+        }
+    }
 }
 
-// Translates Ollama NDJSON into the same events the existing Vue stream consumes.
 // `think` left undefined is dropped from the request, so the model decides. A
 // model that cannot call tools gets `messagesWithoutTools` instead, or an error if
 // that is null because the turn depends on them.
-export const streamOllama = async (
+export const streamOllama = (
     res,
     { provider, model, messages, options, think, tools, messagesWithoutTools = messages },
 ) => {
-    const started = Date.now()
-    const abort = new AbortController()
-    const total = AbortSignal.timeout(TOTAL_TIMEOUT_MS)
+    const logName = `Ollama:${provider}`
 
-    const cancel = () => abort.abort()
-    res.once('close', cancel)
-
-    let stalledAfter = 0
-    const startStallTimer = (ms) =>
-        setTimeout(() => {
-            stalledAfter = ms
-            cancel()
-        }, ms)
-    let stallTimer = startStallTimer(FIRST_DATA_TIMEOUT_MS)
-
-    const emit = (event) => res.write(`data: ${JSON.stringify(event)}\n\n`)
-
-    let stage = ''
-    const progress = (next) => {
-        if (stage === next) return
-
-        stage = next
-        console.info(`[Ollama:${provider}] ${stage} (${Date.now() - started}ms)`)
-        emit({ type: 'provider.status', stage })
-    }
-
-    try {
-        res.set({
-            'Content-Type': 'text/event-stream',
-            'Cache-Control': 'no-cache',
-            'X-Accel-Buffering': 'no',
-        })
-        progress('waiting')
-
-        const signal = AbortSignal.any([abort.signal, total])
+    const open = async (signal) => {
         const ask = (extra) =>
             request(provider, 'chat', { model, stream: true, think, options, ...extra }, signal)
 
-        let response
         try {
-            response = await ask({ messages, tools })
+            return await ask({ messages, tools })
         } catch (err) {
             // Ollama checks this before it loads anything, so asking again is
             // cheap, and saves inspecting every model beforehand.
             if (!tools || !err.toolsUnsupported) throw err
 
             if (!messagesWithoutTools) {
-                throw new OllamaError(
+                throw new ProviderError(
                     'This model cannot use tools, which web search needs. Turn off Web Search or choose another model.',
                 )
             }
 
-            console.info(`[Ollama:${provider}] ${model} cannot call tools, continuing without`)
-            response = await ask({ messages: messagesWithoutTools })
+            console.info(`[${logName}] ${model} cannot call tools, continuing without`)
+            return ask({ messages: messagesWithoutTools })
         }
-
-        clearTimeout(stallTimer)
-        stallTimer = startStallTimer(IDLE_TIMEOUT_MS)
-        progress('connected')
-
-        let hasText = false
-        let text = ''
-        let thinking = ''
-        const toolCalls = []
-
-        for await (const part of readParts(response.body)) {
-            stallTimer.refresh()
-
-            if (part.error) {
-                throw new OllamaError(
-                    explainMemory(part.error) ??
-                        'Ollama reported a generation error. Check the server logs.',
-                )
-            }
-
-            if (part.message?.thinking) {
-                thinking += part.message.thinking
-                if (!hasText) progress('thinking')
-            }
-
-            const delta = part.message?.content
-            if (delta) {
-                if (!hasText && delta.trim()) {
-                    progress('streaming')
-                    hasText = true
-                }
-                text += delta
-                emit({ type: 'response.output_text.delta', delta })
-            }
-
-            for (const call of part.message?.tool_calls || []) {
-                if (tools && isToolCall(call)) {
-                    toolCalls.push({ ...call, id: call.id || `call_${randomUUID()}` })
-                }
-            }
-
-            if (!part.done) continue
-
-            // A cut-off round may be missing calls, so it runs none.
-            const runsTools = toolCalls.length > 0 && part.done_reason !== 'length'
-
-            if (hasText || runsTools) {
-                emit({
-                    type: 'response.completed',
-                    response: {
-                        model,
-                        truncated: part.done_reason === 'length',
-                        outputLimit: options?.num_predict,
-                        ...usageReport(part),
-                        ...(runsTools ? toolRound({ text, thinking, toolCalls }) : {}),
-                    },
-                })
-            } else {
-                const error = describeEmptyAnswer(part, { sawThinking: !!thinking, options })
-                console.warn(`[Ollama:${provider}] ${error}`)
-                emit({
-                    type: 'provider.error',
-                    error,
-                    retryWithoutThinking: think !== false,
-                    response: { model, ...usageReport(part) },
-                })
-            }
-
-            res.end()
-            return
-        }
-
-        throw new OllamaError('Ollama closed the stream before generation completed.')
-    } catch (err) {
-        if (res.destroyed) return
-
-        let error = 'Could not read the Ollama response. Check the server connection and logs.'
-        if (err instanceof OllamaError) error = err.message
-        if (total.aborted) error = 'Ollama exceeded the 15-minute generation limit.'
-        if (stalledAfter) {
-            error = `No Ollama data for ${stalledAfter / 1000} seconds (stage: ${stage}). Check the server queue and logs.`
-        }
-
-        console.warn(`[Ollama:${provider}] ${stage}: ${error}`)
-        // The SSE body has already started, so the failure travels as an event.
-        emit({ type: 'provider.error', error })
-        res.end()
-    } finally {
-        clearTimeout(stallTimer)
-        res.off('close', cancel)
-        cancel()
     }
+
+    return streamAnswer(res, {
+        label: 'Ollama',
+        logName,
+        model,
+        outputLimit: options?.num_predict,
+        think,
+        useTools: !!tools,
+        open,
+        readParts,
+    })
 }

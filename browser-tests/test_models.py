@@ -78,7 +78,7 @@ def test_thinking_is_set_per_model(open_chat):
     assert last_chat()['think'] is False
 
     chat.open_model_menu()
-    chat.page.get_by_label('Refresh Ollama models').click()
+    chat.page.get_by_label('Refresh models').click()
     chat.page.locator('.model-option', has_text='slow:1').click()
     chat.open_model_menu()
     assert chosen(chat) == ['Default']
@@ -134,7 +134,7 @@ def inspect(chat):
 
 def check_connection(chat):
     chat.page.get_by_text('Test connection').click()
-    chat.page.get_by_text('models installed').wait_for()
+    chat.page.get_by_text('models available').wait_for()
 
 
 def test_custom_budget_is_saved_and_sent(open_chat):

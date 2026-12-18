@@ -91,7 +91,7 @@ const recordRound = (response, state) => {
         state.roundStartedAt = Date.now()
     }
 
-    // Ollama's own measurements.
+    // The server's own measurements.
     stats.timing = addTimings(stats.timing, response?.timing ?? null)
     stats.model = response?.model ?? stats.model
     stats.completedAt = Date.now()
@@ -246,7 +246,7 @@ export const useChatStream = () => {
         isStreaming.value = true
 
         // OpenAI keeps the conversation: each round after the first continues the
-        // previous response and carries only the tool output. Ollama keeps
+        // previous response and carries only the tool output. Local servers keep
         // nothing, so there the whole request is repeated with `toolMessages`,
         // every tool round so far, added to it.
         let roundInput = input
