@@ -96,7 +96,7 @@
                             </button>
 
                             <div class="dropdown-menu dropdown-menu-start shadow-sm model-control-menu">
-                                <div class="model-control-section p-2" @click.stop>
+                                <div class="model-control-section" @click.stop>
                                     <label for="provider" class="model-control-section-title">Provider</label>
                                     <div class="d-flex gap-1">
                                         <select id="provider" class="form-select form-select-sm"
@@ -112,18 +112,25 @@
                                             <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
                                         </button>
                                     </div>
-                                    <small v-if="discoveryError" role="alert" class="text-danger">{{ discoveryError }}</small>
-                                    <small v-else-if="discovering" role="status">Loading models…</small>
-                                    <small v-else-if="pendingProvider !== provider">Choose a model to switch providers.</small>
-                                    <small v-if="pendingProvider !== 'openai'" class="d-block">
-                                        Chat and document search. Refresh to check loaded models.
-                                    </small>
+                                    <!-- One line at a time, so the menu keeps its shape. -->
+                                    <div v-if="discoveryError" role="alert" class="model-control-note text-danger">{{ discoveryError }}</div>
+                                    <div v-else-if="discovering" role="status" class="model-control-note">Loading models…</div>
+                                    <div v-else-if="pendingProvider !== provider" class="model-control-note">
+                                        Choose a model below to switch.
+                                    </div>
+                                    <div v-else-if="pendingProvider !== 'openai'" class="model-control-note">
+                                        Refresh to see which models are loaded.
+                                    </div>
                                 </div>
+                                <!-- Outside the section above: this click should close the menu. -->
+                                <button type="button" class="btn btn-sm btn-outline-secondary model-control-connections"
+                                    :disabled="discovering || busy" @click="showConnections = true">
+                                    <i class="bi bi-plug me-1" aria-hidden="true"></i>Connections &amp; token budgets
+                                </button>
+
+                                <div class="model-control-divider"></div>
+
                                 <div class="model-control-section">
-                                    <button type="button" class="dropdown-item small" :disabled="discovering || busy"
-                                        @click="showConnections = true">
-                                        <i class="bi bi-plug me-1" aria-hidden="true"></i>Connections &amp; token budgets
-                                    </button>
                                     <div class="model-control-section-title">Models</div>
                                     <div class="model-options-list">
                                         <button v-for="m in choices" :key="m.key" type="button" :disabled="busy"
@@ -2986,7 +2993,7 @@ main.flex-fill,
 .model-control-btn {
     min-width: 200px;
     max-width: 260px;
-    height: 46px;
+    height: 48px;
     padding: 6px 10px;
     display: inline-flex;
     align-items: center;
@@ -3035,7 +3042,8 @@ main.flex-fill,
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    line-height: 1.05;
+    gap: 5px;
+    line-height: 1.15;
     text-align: left;
 }
 
@@ -3059,7 +3067,6 @@ main.flex-fill,
 .model-control-meta {
     font-size: 0.7rem;
     color: var(--text-muted);
-    margin-top: 2px;
 }
 
 .model-control-chevron {
@@ -3073,23 +3080,20 @@ main.flex-fill,
     transform: rotate(180deg);
 }
 
-.model-control-menu {
-    width: 280px;
-    max-width: min(75vw, 280px);
-    padding: 6px;
+/* Two classes, to win over the padding every menu shares further down. */
+.model-control .model-control-menu {
+    width: 290px;
+    max-width: min(75vw, 290px);
+    padding: 12px;
     border-radius: var(--radius-sm);
     /* A laptop viewport has to fit the menu plus the composer under it, so the
        whole surface is capped and scrolls if the sections still overflow. */
-    max-height: min(72dvh, 520px);
+    max-height: min(72dvh, 600px);
     overflow-y: auto;
     background: var(--bg-secondary) !important;
     border: 1px solid var(--border-color) !important;
     box-shadow: 0 18px 40px rgba(0, 0, 0, 0.32);
     margin-top: 8px !important;
-}
-
-.model-control-section {
-    padding: 0 2px;
 }
 
 .model-control-section-title {
@@ -3098,7 +3102,7 @@ main.flex-fill,
     letter-spacing: 0.08em;
     text-transform: uppercase;
     color: var(--text-muted);
-    margin: 0 4px 5px;
+    margin: 0 0 6px;
 }
 
 /* Model tags are case-sensitive, so they are shown as they are. */
@@ -3109,12 +3113,24 @@ main.flex-fill,
 .model-control-hint {
     font-size: 0.72rem;
     color: var(--text-muted);
-    padding-right: 8px;
+}
+
+.model-control-note {
+    margin-top: 6px;
+    font-size: 0.72rem;
+    line-height: 1.35;
+    color: var(--text-muted);
+}
+
+.model-control .model-control-connections {
+    --bs-btn-font-size: 0.8rem;
+    width: 100%;
+    margin-top: 10px;
 }
 
 .model-control-divider {
     height: 1px;
-    margin: 7px 2px;
+    margin: 12px 0;
     background: var(--border-color);
 }
 
@@ -3126,7 +3142,6 @@ main.flex-fill,
     gap: 0;
     max-height: min(182px, 30dvh);
     overflow-y: auto;
-    padding-right: 2px;
 }
 
 .model-option {
@@ -3165,7 +3180,7 @@ main.flex-fill,
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 3px;
     font-size: 0.74rem;
     color: var(--text-primary);
 }
@@ -3185,7 +3200,6 @@ main.flex-fill,
     flex-wrap: wrap;
     justify-content: center;
     gap: 6px;
-    padding: 0 4px;
 }
 
 .reasoning-chip {
@@ -3220,7 +3234,6 @@ main.flex-fill,
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 6px;
-    padding: 2px 4px 4px;
 }
 
 .model-stat-card {
