@@ -125,7 +125,7 @@ const contextSize = (n) => (Number.isSafeInteger(n) && n > 0 ? n : null)
 // Loaded models and the context each one was actually given. Older servers may
 // not expose /ps or context_length, so null means "unknown", which is not the
 // same as an empty list.
-const listRunning = async (provider, installed) => {
+const listRunning = async (provider) => {
     try {
         const response = await request(
             provider,
@@ -137,7 +137,7 @@ const listRunning = async (provider, installed) => {
 
         return models
             .map((m) => ({ name: m.name || m.model, contextWindow: contextSize(m.context_length) }))
-            .filter((m) => installed.includes(m.name))
+            .filter((m) => isModelTag(m.name))
     } catch {
         return null
     }
@@ -160,13 +160,26 @@ export const discover = async (req, res) => {
         )
         const { models } = await response.json()
         const names = models.map((m) => m.name).filter(isModelTag)
-        const running = await listRunning(provider, names)
+        const running = await listRunning(provider)
 
         res.setHeader('Cache-Control', 'no-store')
         res.json({ models: names, running })
     } catch {
         res.status(502).json({ error: 'Cannot list models. Check the Ollama server and URL.' })
     }
+}
+
+// Load state alone. Cheap for the server, and loads nothing.
+export const readRunning = async (req, res) => {
+    const { provider } = req.params
+
+    if (!isProfile(provider)) {
+        res.status(400).json({ error: 'Unknown profile' })
+        return
+    }
+
+    res.setHeader('Cache-Control', 'no-store')
+    res.json({ running: await listRunning(provider) })
 }
 
 // Newer servers list what `think` accepts for each model, and [false] there

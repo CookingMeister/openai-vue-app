@@ -7,6 +7,7 @@ import {
     thinkingLabel,
     useModels,
     withDetails,
+    withRunning,
 } from '@/composables/useModels.js'
 
 // Everything here is a draft. Testing and inspecting read from the server, but
@@ -25,6 +26,7 @@ const {
     cloudModels,
     listModels,
     inspectModel,
+    checkRunning,
     savedBudget,
     applyConnection,
 } = useModels()
@@ -63,14 +65,25 @@ const suggestedOutput = computed(() =>
 // --- Server checks ---
 
 const testing = ref(false)
+const testIsSlow = ref(false)
 const testResult = ref('')
 const testError = ref('')
 
 const inspecting = ref(false)
+const inspectIsSlow = ref(false)
 const inspectedAt = ref('')
 const inspectionError = ref('')
 
-const checking = computed(() => testing.value || inspecting.value)
+const loadState = computed(() => {
+    const { loaded, checkedAt, runtimeContext } = info.value || {}
+    if (loaded == null) return ''
+
+    const context =
+        loaded && runtimeContext ? ` · ${runtimeContext.toLocaleString()} context` : ''
+    const time = new Date(checkedAt).toLocaleTimeString([], { timeStyle: 'short' })
+
+    return `${loaded ? 'Loaded' : 'Not loaded'}${context} · checked ${time}`
+})
 
 const thinkingSupport = computed(() => {
     const { thinking, thinkingValues } = info.value?.details || {}
@@ -134,45 +147,82 @@ watch(
     { immediate: true },
 )
 
-const testConnection = async () => {
-    testing.value = true
-    testResult.value = ''
-    testError.value = ''
+// Checks usually finish within a few frames. Nothing on screen is cleared or
+// disabled while one runs, or the whole panel would flicker: the old result stays
+// until the new one replaces it, and a button says it is busy only if it is slow.
+const SLOW_CHECK_MS = 300
+
+const runCheck = async (active, slow, task) => {
+    if (active.value) return
+
+    const timer = setTimeout(() => {
+        slow.value = true
+    }, SLOW_CHECK_MS)
+    active.value = true
 
     try {
-        const list = await listModels(profile.value, controller.signal)
-
-        available.value = list
-        testResult.value = `Connected · ${list.length} model${list.length === 1 ? '' : 's'} installed`
-    } catch (err) {
-        testError.value = err.message
+        await task(profile.value)
     } finally {
-        testing.value = false
+        clearTimeout(timer)
+        active.value = false
+        slow.value = false
     }
 }
 
-const inspect = async () => {
-    const key = model.value
+const testConnection = () =>
+    runCheck(testing, testIsSlow, async (id) => {
+        let list = null
+        let error = ''
 
-    inspecting.value = true
-    inspectedAt.value = ''
-    inspectionError.value = ''
+        try {
+            list = await listModels(id, controller.signal)
+        } catch (err) {
+            error = err.message
+        }
 
-    try {
-        const details = await inspectModel(profile.value, key, controller.signal)
-        const row = withDetails(info.value ?? { key, id: key, label: key }, details)
+        // Another profile may have been chosen meanwhile.
+        if (id !== profile.value) return
 
-        available.value = [row, ...available.value.filter((m) => m.key !== key)]
-        inspectedAt.value = new Date().toLocaleTimeString()
-    } catch (err) {
-        inspectionError.value = err.message
-    } finally {
-        inspecting.value = false
-    }
-}
+        testError.value = error
+        testResult.value = list
+            ? `Connected · ${list.length} model${list.length === 1 ? '' : 's'} installed`
+            : ''
+        if (list) available.value = list
+    })
+
+const inspect = () =>
+    runCheck(inspecting, inspectIsSlow, async (id) => {
+        const key = model.value
+        let details = null
+        let running = null
+        let error = ''
+
+        try {
+            details = await inspectModel(id, key, controller.signal)
+            running = await checkRunning(id, controller.signal)
+        } catch (err) {
+            error = err.message
+        }
+
+        if (id !== profile.value) return
+
+        if (details) {
+            const known = available.value.find((m) => m.key === key)
+            const row = withDetails(known ?? { key, id: key, label: key }, details)
+
+            available.value = [row, ...available.value.filter((m) => m.key !== key)].map((m) =>
+                withRunning(m, id, running),
+            )
+        }
+
+        if (key !== model.value) return
+
+        inspectionError.value = error
+        if (details) inspectedAt.value = new Date().toLocaleTimeString()
+    })
 
 const save = () => {
-    if (checking.value || !model.value) return
+    if (!model.value) return
 
     applyConnection(
         profile.value,
@@ -188,16 +238,16 @@ const save = () => {
     <BaseModal id="connectionsModal" title="Connections" icon="bi-plug" as="form" @close="emit('close')"
         @submit="save">
         <label class="form-label" for="connection-profile">Provider</label>
-        <select id="connection-profile" v-model="profile" class="form-select" :disabled="checking">
+        <select id="connection-profile" v-model="profile" class="form-select">
             <option v-for="p in providers" :key="p.id" :value="p.id">{{ p.label }}</option>
         </select>
 
         <template v-if="isOllama">
             <div class="d-flex align-items-center gap-2 my-2">
                 <code class="text-break flex-grow-1">{{ origin }}</code>
-                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" :disabled="checking"
-                    @click="testConnection">
-                    {{ testing ? 'Testing…' : 'Test connection' }}
+                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap check-btn"
+                    :aria-busy="testing" @click="testConnection">
+                    {{ testIsSlow ? 'Testing…' : 'Test connection' }}
                 </button>
             </div>
             <div v-if="testError" role="alert" class="text-danger small">{{ testError }}</div>
@@ -209,7 +259,7 @@ const save = () => {
 
         <label class="form-label mt-3" for="connection-model">Model</label>
         <input v-if="isOllama" id="connection-model" v-model.trim="model" class="form-control" required
-            list="connection-models" :disabled="checking" maxlength="256" pattern="\S+"
+            list="connection-models" maxlength="256" pattern="\S+"
             placeholder="Type a model tag or test to list models" />
         <select v-else id="connection-model" v-model="model" class="form-select" required>
             <option v-for="m in available" :key="m.key" :value="m.key">{{ m.label }}</option>
@@ -221,17 +271,15 @@ const save = () => {
             </datalist>
 
             <div class="d-flex align-items-center gap-2 mt-2">
-                <button type="button" class="btn btn-sm btn-outline-secondary" :disabled="checking || !model"
-                    aria-controls="inspection-result" @click="inspect">
-                    {{ inspecting ? 'Inspecting…' : 'Inspect model' }}
+                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap check-btn"
+                    :disabled="!model" :aria-busy="inspecting" aria-controls="inspection-result" @click="inspect">
+                    {{ inspectIsSlow ? 'Inspecting…' : 'Inspect model' }}
                 </button>
-                <small v-if="info?.loaded != null">{{ info.loaded ? 'Loaded' : 'Not loaded' }}</small>
-                <small v-if="info?.runtimeContext">Runtime: {{ info.runtimeContext.toLocaleString() }}</small>
+                <small v-if="loadState">{{ loadState }}</small>
             </div>
 
             <div id="inspection-result" aria-live="polite">
-                <div v-if="inspecting" class="mt-2 small">Reading metadata for {{ model }}…</div>
-                <div v-else-if="inspectionError" class="alert alert-danger small mt-2 mb-0" role="alert">
+                <div v-if="inspectionError" class="alert alert-danger small mt-2 mb-0" role="alert">
                     {{ inspectionError }}
                 </div>
                 <section v-else-if="info?.details" class="inspection-card rounded p-3 mt-2 small">
@@ -298,12 +346,17 @@ const save = () => {
 
         <template #footer>
             <button type="button" class="btn btn-outline-secondary" @click="emit('close')">Cancel</button>
-            <button type="submit" class="btn btn-primary" :disabled="checking || !model">Save and select</button>
+            <button type="submit" class="btn btn-primary" :disabled="!model">Save and select</button>
         </template>
     </BaseModal>
 </template>
 
 <style scoped>
+/* Wide enough for either label, so the text beside it does not move. */
+.check-btn {
+    min-width: 8.5rem;
+}
+
 code {
     color: var(--text-primary);
 }

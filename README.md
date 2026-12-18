@@ -99,7 +99,7 @@ Open the model menu, choose a provider to list installed models, then click a mo
 
 **Connections** (plug icon or model menu) lets you switch profiles, type a model tag offline or explicitly test the connection to list models. Opening and saving this panel never probes Ollama. URLs are read-only in the browser: the backend accepts configured profiles, not arbitrary destinations. Ollama uses `/api/tags` for discovery and `/api/chat` for streaming text and titles.
 
-Discovery also checks `/api/ps` for loaded models. Use **Inspect model** in Connections to read a single model's configured context, advertised maximum and thinking capability from `/api/show`. The result is remembered in this browser until you inspect the model again. Load state is a snapshot: refresh after loading a model or changing its allocation. No polling or automatic probing on startup.
+Discovery also checks `/api/ps` for loaded models. Use **Inspect model** in Connections to read a single model's configured context, advertised maximum and thinking capability from `/api/show`. The result is remembered in this browser until you inspect the model again. Load state is a snapshot, shown with the time it was checked. It is read again after every reply, inspection, connection test and menu refresh, but never on startup or on a timer, so a model that Ollama has since unloaded still shows as loaded until the next check.
 
 For history planning the app prefers a custom budget, then the loaded runtime context, then an inspected `num_ctx`, then a 4,096-token fallback. The advertised maximum alone never determines the budget. Automatic planning reserves up to 1,024 tokens for output and leaves Ollama's settings alone. Custom budgets are saved in this browser per profile and model. Max output sets `num_predict` for chat. Context affects history planning only unless **Request this context size from Ollama** is checked. That option sends `num_ctx` for chat and titles and may reload the model or increase memory use. Uncheck **Custom token budget** and save to reset.
 
@@ -184,6 +184,7 @@ Every route is proxied; none of them accept a model id the registry doesn't know
 | --- | --- | --- |
 | `POST` | `/api/chat` | Streams a response (SSE passthrough), including tool calls |
 | `GET` | `/api/models` | The model registry and defaults, revalidated on every load |
+| `GET` | `/api/models/:provider/running` | Which models an Ollama profile has loaded |
 | `POST` | `/api/title` | Generates a conversation title from the first exchange |
 | `POST` | `/api/embeddings` | Batch-embeds text with the local Ollama (`kind`: `query` or `document`) |
 | `POST` | `/api/image/generate-image` | Generates an image |

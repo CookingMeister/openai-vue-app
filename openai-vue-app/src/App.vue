@@ -902,6 +902,7 @@ const {
     activeThinking,
     setThinking,
     inspectModel,
+    checkRunning,
     discoverModels,
 } = useModels()
 
@@ -1866,6 +1867,9 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         }
 
         await persistCurrentConversation()
+
+        // The model is loaded now, so its real context can be read.
+        if (isOllama.value) checkRunning(selection.provider)
 
         // Fire-and-forget: the title is cosmetic and its model call should not
         // hold up the next message.
