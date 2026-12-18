@@ -23,8 +23,12 @@
 
     /* Text Colors */
     --text-primary: #f9fafb;
-    --text-secondary: #9ca3af;
-    --text-muted: #6b7280;
+    --text-secondary: #bcc2cc;
+    --text-muted: #9ca3af;
+    /* Lighter than muted: the message box behind it is lighter too. */
+    --text-placeholder: #a8b0bd;
+    /* Bootstrap's red, light enough to read as text on these backgrounds. */
+    --text-danger: #f07580;
 
     /* Highlight, shape, sizing, stacking and spacing tokens. */
     --bg-highlight: rgba(99, 102, 241, 0.35);
@@ -80,4 +84,12 @@ html {
 
 ::-webkit-scrollbar-thumb:hover {
     background: var(--text-muted);
+}
+
+/* Bootstrap's own grey is too dark to read on these backgrounds. */
+.btn-outline-secondary {
+    --bs-btn-color: var(--text-secondary);
+    --bs-btn-border-color: var(--border-color);
+    --bs-btn-disabled-color: var(--text-muted);
+    --bs-btn-disabled-border-color: var(--border-color);
 }

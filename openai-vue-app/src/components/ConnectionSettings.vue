@@ -304,6 +304,10 @@ const save = () => {
 </template>
 
 <style scoped>
+code {
+    color: var(--text-primary);
+}
+
 /* Bootstrap's own colour for this is dark text on the dark dialog. */
 .form-text {
     color: var(--text-secondary);
