@@ -53,7 +53,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 
 ## Requirements
 
-- A supported, security-patched Node.js release. Tested with Node.js `26.13.1` and npm `11.20.0`; keep your development and deployment runtimes up to date rather than relying only on package engine minimums.
+- A supported, security-patched Node.js release. Tested with Node.js `26.15.1` and npm `11.21.3`; keep your development and deployment runtimes up to date rather than relying only on package engine minimums.
 - An OpenAI API key for cloud features, or an Ollama server for text chat and titles.
 - Ollama on the same machine for document search, with either provider.
 
@@ -68,7 +68,7 @@ npm ci --prefix server          # API dependencies
 npm ci --prefix openai-vue-app  # app dependencies and test/build tools
 ```
 
-All three projects track their own `package-lock.json`. Use `npm ci` for fresh clones, CI, and deployment to reproduce the locked dependency trees; it requires the lockfile and manifest to agree.
+The root, `server/` and `openai-vue-app/` each track their own `package-lock.json`. Use `npm ci` for fresh clones, CI, and deployment to reproduce the locked dependency trees; it requires the lockfile and manifest to agree.
 
 Create `server/.env`:
 
@@ -147,12 +147,23 @@ Pick **Web Search** from the **+** menu. It is off until you do, and switches of
 | `server/` | `npm start` | API only, on `PORT` (default 3000) |
 | `openai-vue-app/` | `npm run dev` | App only, on 5173 |
 | `openai-vue-app/` | `npm test` | Runs the regression tests: document extraction, providers and Ollama, document search, web search, stream handling, clipboard, saved conversations. No network or inference |
+| root | `npm run test:browser` | Clicks through the whole app in Chrome, against a fake Ollama and Exa |
 | `openai-vue-app/` | `npm run build` | Production bundle into `dist/` |
 | `openai-vue-app/` | `npm run preview` | Serves the built bundle |
 
+### Browser tests
+
+`npm run test:browser` takes about two minutes and needs [uv](https://docs.astral.sh/uv/) and Google Chrome, as well as installed npm dependencies. uv fetches Python packages on the first run. Run some of them by name, with pytest's own options after `--`:
+
+```bash
+npm run test:browser -- -k web_search
+```
+
+They start their own backend, app and fake services on ports 3999, 5199 and 11499, so they can run beside a development server. Nothing is sent to a real AI service: keys and addresses in `server/.env` are not used, and the test backend refuses to contact anything but the fakes. When a test fails, a screenshot is saved in `browser-tests/failures/`. A test also fails if Vue reports a warning on the way.
+
 ## Dependency maintenance
 
-When intentionally updating dependencies, use `npm install` or `npm update` in the relevant project, then commit its `package.json` and `package-lock.json` together. Do not edit lockfiles by hand.
+When intentionally updating dependencies, use `npm install` or `npm update` in the relevant project, then commit its `package.json` and `package-lock.json` together. The browser tests' Python packages are in `browser-tests/pyproject.toml` and `uv.lock`; update them with `uv lock --upgrade --project browser-tests`. Do not edit lockfiles by hand.
 
 From the repository root, verify changes with:
 
@@ -162,9 +173,10 @@ npm audit --prefix server
 npm audit --prefix openai-vue-app
 npm test --prefix openai-vue-app
 npm run build --prefix openai-vue-app
+npm run test:browser
 ```
 
-Also smoke-test the affected UI/API paths. `npm audit` checks npm dependencies, not the Node.js runtime or libraries loaded separately from a CDN; those need separate security reviews.
+Also smoke-test the affected UI/API paths with a real model. `npm audit` checks npm dependencies, not the Node.js runtime or libraries loaded separately from a CDN; those need separate security reviews.
 
 ## Layout
 
@@ -174,7 +186,7 @@ openai-vue-app/          Vue 3 + Vite front end
     App.vue              Chat shell: message list, composer, sidebar, header
     main.js              Entry: vendor CSS, Bootstrap runtime, mount
     assets/main.css      Theme tokens, base styles, scrollbars
-    components/          BaseModal, ConfirmModal, ConnectionSettings, SurfacePopover
+    components/          BaseModal, ConfirmModal, ConnectionSettings, ProviderIcon, SurfacePopover
     composables/         Chat stream, message tree, conversations, models, RAG, web search, tokens, toasts, confirm
     directives/          v-bs-tooltip
     utils/               IndexedDB, message tree shape, markdown, Prism, documents, images, clipboard
@@ -186,6 +198,9 @@ server/                  Express proxy (MVC)
   middleware/            Refuses requests from other websites
   config/                Model registry, system prompt, context instructions
   utils/                 History sanitizing, token counting, public address check
+
+browser-tests/           End-to-end tests (Python, pytest, Playwright)
+  servers/               Fake Ollama and Exa, and the app on its own ports
 ```
 
 The front end resolves `@` to `src/`, configured in `vite.config.js` and mirrored in `jsconfig.json` for the editor.

@@ -1,0 +1,18 @@
+[project]
+name = "browser-tests"
+version = "1.0.0"
+description = "Drives the app in Chrome against fake AI services"
+requires-python = ">=3.11"
+dependencies = ["playwright", "pytest"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+addopts = "-q --tb=short -p no:cacheprovider"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.format]
+quote-style = "single"
