@@ -169,14 +169,15 @@ export const renderer = {
     },
 
     link(href, title, text) {
-        const actualHref =
-            typeof href === 'object' ? href.href || href.raw || '' : String(href || '')
-        const actualText =
-            typeof href === 'object'
-                ? href.text || href.raw || actualHref
-                : String(text || href || 'Link')
-        const actualTitle =
-            typeof title === 'object' ? title.title || title.text || '' : String(title || '')
+        const token = href && typeof href === 'object' ? href : null
+        const actualHref = token ? token.href || '' : String(href || '')
+        const actualTitle = String((token ? token.title : title) || '')
+
+        // A label can hold code, bold and so on. It is rendered through this
+        // same renderer, so raw HTML inside it is still escaped.
+        const label = token?.tokens
+            ? this.parser.parseInline(token.tokens)
+            : escapeHtml(token ? token.text || actualHref : text || href || 'Link')
 
         const safe = isSafeHref(actualHref)
         const safeHref = safe ? actualHref : '#'
@@ -184,9 +185,7 @@ export const renderer = {
 
         return `<a href="${escapeHtml(
             safeHref,
-        )}"${t} target="_blank" rel="noopener noreferrer nofollow ugc">${escapeHtml(
-            actualText,
-        )}</a>`
+        )}"${t} target="_blank" rel="noopener noreferrer nofollow ugc">${label}</a>`
     },
 }
 

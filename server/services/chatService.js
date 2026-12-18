@@ -1,9 +1,9 @@
 import axios from 'axios'
-import { generationOptions, streamOllama, validSelection } from './ollama.js'
 
 import { getModel, DEFAULT_MODEL_KEY, MODELS } from '../config/models.js'
 import { SYSTEM_PROMPT } from '../config/systemPrompt.js'
 import { CONTEXT_INSTRUCTIONS } from '../config/contextInstructions.js'
+import { generationOptions, streamOllama, validSelection } from './ollama.js'
 import { sanitizeHistoryForOpenAI } from '../utils/history.js'
 
 const RESPONSES_URL = 'https://api.openai.com/v1/responses'
@@ -203,8 +203,47 @@ const buildPayload = ({
     return payload
 }
 
+// Text chat only: the OpenAI tools are refused rather than dropped, so a request
+// never quietly does less than was asked, and nothing falls back to OpenAI.
+const streamOllamaChat = async (req, res) => {
+    const {
+        provider,
+        modelKey,
+        input,
+        ollamaBudget,
+        disableThinking,
+        previousResponseId,
+        useWebSearch,
+        enableDocumentSearch,
+        docContext = '',
+        docName = '',
+    } = req.body
+
+    const wantsOpenAITools = previousResponseId || useWebSearch || enableDocumentSearch
+
+    if (!validSelection(provider, modelKey) || wantsOpenAITools) {
+        res.status(400).json({ error: 'Select an available Ollama model and disable OpenAI tools.' })
+        return
+    }
+
+    const options = generationOptions(ollamaBudget)
+    if (!options) {
+        res.status(400).json({ error: 'Invalid Ollama token budget. Check Connections.' })
+        return
+    }
+
+    // Tool-trace items are Responses API shapes that Ollama does not understand.
+    const history = sanitizeHistoryForOpenAI(input).filter((m) =>
+        ['user', 'assistant', 'system'].includes(m.role),
+    )
+    const messages = buildInput(history, { docContext, docName })
+
+    await streamOllama(res, provider, modelKey, messages, options, disableThinking === true)
+}
+
 const streamChatCompletion = async (req, res) => {
     const {
+        provider = 'openai',
         modelKey = DEFAULT_MODEL_KEY,
         input = [],
         reasoning = null,
@@ -223,16 +262,9 @@ const streamChatCompletion = async (req, res) => {
         return
     }
 
-    const { provider = 'openai' } = req.body
     if (provider !== 'openai') {
-        if (!validSelection(provider, modelKey) || !req.body.modelKey || previousResponseId || useWebSearch || enableDocumentSearch) {
-            return res.status(400).json({ error: 'Select an available Ollama model and disable OpenAI tools.' })
-        }
-        const options = generationOptions(req.body.ollamaBudget)
-        if (!options) return res.status(400).json({ error: 'Invalid Ollama token budget. Check Connections.' })
-        const history = sanitizeHistoryForOpenAI(input).filter(m => ['user', 'assistant', 'system'].includes(m.role))
-        const messages = buildInput(history, { docContext, docName })
-        return streamOllama(res, provider, modelKey, messages, options, req.body.disableThinking === true)
+        await streamOllamaChat(req, res)
+        return
     }
 
     if (!process.env.OPENAI_API_KEY) {

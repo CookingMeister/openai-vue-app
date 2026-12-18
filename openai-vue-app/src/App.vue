@@ -12,7 +12,7 @@
                 <div class="d-flex align-items-center sidebar-new-chat-row">
                     <button class="btn btn-outline-secondary new-chat-btn" type="button"
                         aria-label="New Chat" v-bs-tooltip="sidebarOpen ? '' : 'New Chat'"
-                        @click="onNewChat" :disabled="isStreaming">
+                        @click="onNewChat" :disabled="busy">
                         <i class="bi bi-plus-lg" aria-hidden="true"></i>
                     </button>
                     <span class="sidebar-title-text">New Chat</span>
@@ -58,8 +58,8 @@
 
             <div class="sidebar-bottom">
                 <button class="btn btn-outline-secondary sidebar-settings-btn" type="button"
-                    aria-label="Connections" v-bs-tooltip="'Connections'" :disabled="!modelsLoaded || discovering || busy"
-                    @click="showConnections = true">
+                    aria-label="Connections" v-bs-tooltip="'Connections'"
+                    :disabled="!modelsLoaded || discovering || busy" @click="showConnections = true">
                     <i class="bi bi-plug" aria-hidden="true"></i>
                 </button>
                 <button class="btn btn-outline-secondary sidebar-settings-btn" type="button"
@@ -82,7 +82,7 @@
                     <div class="d-flex align-items-center gap-2">
                         <div v-if="modelsLoaded" class="dropdown model-control">
                             <button type="button" class="btn model-control-btn" data-bs-toggle="dropdown"
-                                data-bs-auto-close="true" aria-expanded="false" :disabled="isStreaming">
+                                data-bs-auto-close="true" aria-expanded="false" :disabled="busy">
                                 <span class="model-control-icon">
                                     <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"
                                         fill="currentColor" class="bi bi-openai" viewBox="0 0 16 16">
@@ -103,31 +103,41 @@
                                 <div class="model-control-section p-2" @click.stop>
                                     <label for="provider" class="model-control-section-title">Provider</label>
                                     <div class="d-flex gap-1">
-                                        <select id="provider" class="form-select form-select-sm" :value="pendingProvider"
-                                            :disabled="discovering || busy" @change="discoverModels($event.target.value)">
-                                            <option v-for="p in providers" :key="p.id" :value="p.id">{{ p.label }}</option>
+                                        <select id="provider" class="form-select form-select-sm"
+                                            :value="pendingProvider" :disabled="discovering || busy"
+                                            @change="discoverModels($event.target.value)">
+                                            <option v-for="p in providers" :key="p.id" :value="p.id">
+                                                {{ p.label }}
+                                            </option>
                                         </select>
-                                        <button v-if="pendingProvider !== 'openai'" class="btn btn-sm btn-outline-secondary"
-                                            :disabled="discovering || busy" aria-label="Refresh Ollama models"
-                                            @click="discoverModels(pendingProvider)"><i class="bi bi-arrow-clockwise"></i></button>
+                                        <button v-if="pendingProvider !== 'openai'" type="button"
+                                            class="btn btn-sm btn-outline-secondary" aria-label="Refresh Ollama models"
+                                            :disabled="discovering || busy" @click="discoverModels(pendingProvider)">
+                                            <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
+                                        </button>
                                     </div>
                                     <small v-if="discoveryError" role="alert" class="text-danger">{{ discoveryError }}</small>
                                     <small v-else-if="discovering" role="status">Loading models…</small>
                                     <small v-else-if="pendingProvider !== provider">Choose a model to switch providers.</small>
-                                    <small v-if="pendingProvider !== 'openai'" class="d-block">Text chat only. Refresh to check loaded models.</small>
+                                    <small v-if="pendingProvider !== 'openai'" class="d-block">
+                                        Text chat only. Refresh to check loaded models.
+                                    </small>
                                 </div>
                                 <div class="model-control-section">
                                     <button type="button" class="dropdown-item small" :disabled="discovering || busy"
-                                        @click="showConnections = true"><i class="bi bi-plug me-1"></i>Connections &amp; token budgets</button>
+                                        @click="showConnections = true">
+                                        <i class="bi bi-plug me-1" aria-hidden="true"></i>Connections &amp; token budgets
+                                    </button>
                                     <div class="model-control-section-title">Models</div>
                                     <div class="model-options-list">
                                         <button v-for="m in choices" :key="m.key" type="button" :disabled="busy"
-                                            :class="['model-option', pendingProvider === provider && m.key === currentModelKey ? 'active' : '']"
+                                            :class="['model-option', isActiveChoice(m) ? 'active' : '']"
                                             @click="setModel(m.key)">
-                                            <span class="model-option-title">{{ m.label }}
-                                                <small v-if="m.loaded" class="d-block text-success">Loaded{{ m.runtimeContext ? ` · ${m.runtimeContext.toLocaleString()} context` : '' }}</small>
+                                            <span class="model-option-title">
+                                                {{ m.label }}
+                                                <small v-if="m.loaded" class="model-option-loaded">{{ loadedLabel(m) }}</small>
                                             </span>
-                                            <i v-if="pendingProvider === provider && m.key === currentModelKey"
+                                            <i v-if="isActiveChoice(m)"
                                                 class="bi bi-check2 model-option-check"></i>
                                         </button>
                                     </div>
@@ -152,7 +162,9 @@
 
                                 <div class="model-control-divider"></div>
 
-                                <div v-if="isOllama" class="model-control-section-title text-break">Active: {{ activeModel?.label }}</div>
+                                <div v-if="isOllama" class="model-control-section-title text-break">
+                                    Active: <span class="text-none">{{ activeModel?.label }}</span>
+                                </div>
                                 <div class="model-control-footer">
                                     <div class="model-stat-card">
                                         <div class="model-stat-content">
@@ -173,12 +185,7 @@
                                     <div class="model-stat-card">
                                         <div class="model-stat-content">
                                             <span class="model-stat-label">{{ isOllama ? 'Thinking' : 'Reasoning' }}</span>
-                                            <span v-if="isOllama" class="model-stat-value">
-                                                {{ activeModel?.details?.thinking == null ? 'Unknown' : activeModel.details.thinking ? 'Supported' : 'Unlisted' }}
-                                            </span>
-                                            <span v-else class="model-stat-value">
-                                                {{ activeReasoning ? reasoningLabel(activeReasoning) : '--' }}
-                                            </span>
+                                            <span class="model-stat-value">{{ reasoningStat }}</span>
                                         </div>
                                     </div>
                                 </div>
@@ -270,7 +277,8 @@
                                             </output>
                                         </div>
                                         <template v-else-if="msg.streaming">
-                                            <div v-if="!msg.content" class="message-content small" :class="{ 'ollama-wait': isOllama }">
+                                            <div v-if="!msg.content"
+                                                :class="['message-content', 'small', isOllama ? 'ollama-wait' : '']">
                                                 <span v-if="isOllama" role="status">{{ status }}</span>
                                                 <output class="typing-dots" aria-label="Waiting for response">
                                                     <span class="typing-dot" aria-hidden="true"></span>
@@ -285,14 +293,19 @@
                                             </template>
                                         </template>
                                         <div v-else class="message-content small" v-html="msg.html" v-code-enhance></div>
-                                        <div v-if="msg.stats?.truncated || msg.retryWithoutThinking" class="small mt-2" role="status">
+                                        <div v-if="msg.stats?.truncated || msg.retryWithoutThinking"
+                                            class="small mt-2" role="status">
                                             <span v-if="msg.stats?.truncated" class="text-warning">
-                                                Ollama stopped at a length limit. This answer may be incomplete.
-                                                <span v-if="msg.stats.outputLimit">Max output: {{ msg.stats.outputLimit.toLocaleString() }} tokens.</span>
+                                                The answer stopped at a length limit and may be incomplete.
+                                                <span v-if="msg.stats.outputLimit">
+                                                    Max output: {{ msg.stats.outputLimit.toLocaleString() }} tokens.
+                                                </span>
                                             </span>
                                             <button v-if="isOllama && (msg.stats?.model || msg.failedModel) === activeModel?.id"
-                                                type="button" class="btn btn-sm btn-outline-secondary ms-1" :disabled="busy || discovering"
-                                                @click="showConnections = true">Adjust token budget</button>
+                                                type="button" class="btn btn-sm btn-outline-secondary ms-1"
+                                                :disabled="busy || discovering" @click="showConnections = true">
+                                                Adjust token budget
+                                            </button>
                                         </div>
                                         <div v-if="msg.citations?.length" class="response-citations small">
                                             <span class="citations-label">Sources:</span>
@@ -307,7 +320,7 @@
                                                 <legend class="visually-hidden">Answer versions</legend>
                                                 <button type="button" class="msg-action"
                                                     v-bs-tooltip="{ title: 'Previous version', placement: 'bottom' }"
-                                                    aria-label="Previous version" :disabled="isStreaming"
+                                                    aria-label="Previous version" :disabled="busy"
                                                     @click="onSelectBranch(msg, -1)">
                                                     <i class="bi bi-chevron-left"></i>
                                                 </button>
@@ -315,13 +328,13 @@
                                                     branchCount(msg.id) }}</span>
                                                 <button type="button" class="msg-action"
                                                     v-bs-tooltip="{ title: 'Next version', placement: 'bottom' }"
-                                                    aria-label="Next version" :disabled="isStreaming"
+                                                    aria-label="Next version" :disabled="busy"
                                                     @click="onSelectBranch(msg, 1)">
                                                     <i class="bi bi-chevron-right"></i>
                                                 </button>
                                             </fieldset>
                                             <button type="button" class="msg-action"
-                                                v-bs-tooltip="{ title: 'Delete this exchange', placement: 'bottom' }" :disabled="isStreaming"
+                                                v-bs-tooltip="{ title: 'Delete this exchange', placement: 'bottom' }" :disabled="busy"
                                                 @click="onDeleteMessage(msg)">
                                                 <i class="bi bi-trash"></i>
                                             </button>
@@ -340,12 +353,14 @@
                                                 <i :class="copiedMessageId === msg.id ? 'bi bi-check2' : 'bi bi-copy'"></i>
                                             </button>
                                             <button type="button" class="msg-action" v-bs-tooltip="{ title: 'Regenerate', placement: 'bottom' }"
-                                                :disabled="isStreaming" @click="onRetryMessage(msg)">
+                                                :disabled="busy" @click="onRetryMessage(msg)">
                                                 <i class="bi bi-arrow-clockwise"></i>
                                             </button>
                                             <button v-if="isOllama && msg.retryWithoutThinking" type="button"
                                                 class="btn btn-sm btn-outline-secondary" :disabled="busy"
-                                                @click="onRetryMessage(msg, true)">Retry without thinking</button>
+                                                @click="onRetryMessage(msg, true)">
+                                                Retry without thinking
+                                            </button>
                                             <SurfacePopover v-if="openStatsFor === msg.id && msg.stats"
                                                 class="stats-popover">
                                                 <div class="ui-surface-pop-title">Response stats</div>
@@ -368,7 +383,7 @@
                                     <div v-if="editingMessageId === msg.id" class="edit-prompt-box">
                                         <textarea class="form-control form-control-sm" rows="3" v-model="editDraft"
                                             aria-label="Edit message" @keydown.esc.prevent="cancelEditPrompt"
-                                            @keydown.enter.exact.prevent="confirmEditPrompt(msg)"></textarea>
+                                            @keydown.enter.exact="onEditEnter($event, msg)"></textarea>
                                         <div class="d-flex justify-content-end gap-2 mt-2">
                                             <button type="button" class="btn btn-sm btn-outline-secondary"
                                                 @click="cancelEditPrompt">Cancel</button>
@@ -394,14 +409,14 @@
                                     <legend class="visually-hidden">Prompt versions</legend>
                                     <button type="button" class="msg-action"
                                         v-bs-tooltip="{ title: 'Previous version', placement: 'bottom' }"
-                                        aria-label="Previous version" :disabled="isStreaming"
+                                        aria-label="Previous version" :disabled="busy"
                                         @click="onSelectBranch(msg, -1)">
                                         <i class="bi bi-chevron-left"></i>
                                     </button>
                                     <span class="branch-count">{{ branchIndex(msg.id) }}/{{ branchCount(msg.id) }}</span>
                                     <button type="button" class="msg-action"
                                         v-bs-tooltip="{ title: 'Next version', placement: 'bottom' }"
-                                        aria-label="Next version" :disabled="isStreaming"
+                                        aria-label="Next version" :disabled="busy"
                                         @click="onSelectBranch(msg, 1)">
                                         <i class="bi bi-chevron-right"></i>
                                     </button>
@@ -412,7 +427,7 @@
                                         <i :class="copiedMessageId === msg.id ? 'bi bi-check2' : 'bi bi-copy'"></i>
                                     </button>
                                     <button type="button" class="msg-action" v-bs-tooltip="{ title: 'Edit and resend', placement: 'bottom' }"
-                                        :disabled="isStreaming" @click="beginEditPrompt(msg)">
+                                        :disabled="busy" @click="beginEditPrompt(msg)">
                                         <i class="bi bi-pencil"></i>
                                     </button>
                                 </div>
@@ -468,7 +483,8 @@
                                         </button>
                                     </li>
                                     <li>
-                                        <button class="dropdown-item" type="button" :disabled="isOllama" @click="embedFileInput?.click()">
+                                        <button class="dropdown-item" type="button" :disabled="isOllama"
+                                            @click="embedFileInput?.click()">
                                             <i class="bi bi-file-earmark-arrow-up me-2"></i>Add files for embeddings
                                         </button>
                                     </li>
@@ -740,6 +756,7 @@
                 <button type="button" class="btn btn-outline-secondary" @click="showRagSettings = false">
                     Cancel
                 </button>
+                <button type="submit" class="btn btn-primary">Apply</button>
             </template>
         </BaseModal>
 
@@ -762,10 +779,10 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
-import { messageCopyText, writeClipboard } from '@/utils/clipboard.js'
 import { markdownToHtml, finalizeMarkdown, escapeHtml } from '@/utils/markdown.js'
 import { highlightElement } from '@/utils/prism.js'
 import { renderStreamingMarkdown, resetStreamingRender } from '@/utils/streamingMarkdown.js'
+import { messageCopyText, writeClipboard } from '@/utils/clipboard.js'
 import { base64ToBlob, toImageFileName, clickDownloadLink, IMAGE_MIME } from '@/utils/image.js'
 
 import { useModels } from '@/composables/useModels.js'
@@ -825,13 +842,11 @@ const status = ref('Ready')
 const promptInput = ref(null)
 const chatContainer = ref(null)
 const isSending = ref(false)
-const images = reactive([])
 // The image a refine prompt applies to, or null when the composer generates.
 const editingImage = ref(null)
 const connectionStatus = ref('disconnected')
 
 const {
-    providers, provider, pendingProvider, choices, discovering, discoveryError, discoverModels, ollamaBudget,
     registry,
     loaded: modelsLoaded,
     currentModelKey,
@@ -843,6 +858,14 @@ const {
     setModel,
     setReasoning,
     reasoningLabel,
+    providers,
+    provider,
+    pendingProvider,
+    choices,
+    discovering,
+    discoveryError,
+    ollamaBudget,
+    discoverModels,
 } = useModels()
 
 const { isStreaming, send: streamSend, stop: stopStream } = useChatStream()
@@ -857,13 +880,12 @@ const {
     startNewConversation,
     persistImage,
     getImageBlob,
+    createImageUrl,
     getImageObjectUrl,
     releaseAllObjectUrls,
     maybeGenerateTitle,
 } = useConversations()
 
-// Open by default on wide screens, where it sits beside the chat; closed on
-// narrow ones, where it would overlay the conversation behind a backdrop.
 const {
     settings: ragSettings,
     sources: ragSources,
@@ -872,7 +894,6 @@ const {
     docName,
     busy: ragBusy,
     progress: ragProgress,
-    lastCitations,
     lastResolvedRagTokens,
     hasEmbeddings,
     hasEnabledSources,
@@ -946,11 +967,17 @@ const IMAGE_PLACEHOLDER = 'Describe your image ...'
 const IMAGE_EDIT_PLACEHOLDER = 'Describe the change to this image ...'
 
 const activePromptMode = ref(null)
+
 const isOllama = computed(() => provider.value !== 'openai')
-const providerLabel = computed(() => providers.value.find(p => p.id === provider.value)?.label || 'Unavailable profile')
+const providerLabel = computed(
+    () => providers.value.find((p) => p.id === provider.value)?.label || 'Unavailable profile',
+)
+
+// Web search, images and retrieval are OpenAI-only, so none of their state may
+// carry over to the next provider.
 watch(provider, () => {
-    activePromptMode.value = null
-    clearImageEdit()
+    clearPromptMode()
+    lastResolvedRagTokens.value = 0
 })
 
 const isImageMode = computed(() => activePromptMode.value === PROMPT_MODES.IMAGE)
@@ -971,7 +998,6 @@ const clearPromptMode = () => {
     editingImage.value = null
     nextTick(() => promptInput.value?.focus())
 }
-const toolStatus = ref('')
 
 // Always start collapsed; the toggle in the sidebar top opens it.
 const sidebarOpen = ref(false)
@@ -1033,9 +1059,25 @@ const connectionText = computed(() =>
     connectionStatus.value.charAt(0).toUpperCase() + connectionStatus.value.slice(1)
 )
 
-// Image generation and chat streaming both own the input row, but only
-// streaming can be stopped -- so they are tracked separately and combined here.
+// A turn is sending from the moment it starts until it is saved; streaming is
+// the stretch in the middle that can be stopped. Anything that would change the
+// tree under a turn in progress has to wait for the whole of it.
 const busy = computed(() => isSending.value || isStreaming.value)
+
+const refuseWhileBusy = () => {
+    if (!busy.value) return false
+
+    showToast('Already working. Please wait for the current request.', { type: 'warning' })
+    return true
+}
+
+const canStartTurn = () => {
+    if (refuseWhileBusy()) return false
+    if (modelsLoaded.value) return true
+
+    showToast('The model list has not loaded. Check the server and reload.', { type: 'warning' })
+    return false
+}
 
 const contextUsage = computed(() =>
     estimateContextUsage({
@@ -1058,6 +1100,22 @@ const formatCompactTokens = (num) => {
     if (num >= 1000) return `${(num / 1000).toFixed(1)}k`
     return String(num)
 }
+
+// --- Model menu ---
+const isActiveChoice = (m) =>
+    pendingProvider.value === provider.value && m.key === currentModelKey.value
+
+const loadedLabel = (m) =>
+    m.runtimeContext ? `Loaded · ${m.runtimeContext.toLocaleString()} context` : 'Loaded'
+
+// For Ollama this is what the model can do, not whether thinking is switched on.
+const reasoningStat = computed(() => {
+    if (!isOllama.value) return activeReasoning.value ? reasoningLabel(activeReasoning.value) : '--'
+
+    const thinking = activeModel.value?.details?.thinking
+    if (thinking == null) return 'Unknown'
+    return thinking ? 'Supported' : 'Unlisted'
+})
 
 // Subtitle under the model name. Models without a reasoning parameter show
 // their context window instead, so the line is never blank.
@@ -1200,7 +1258,8 @@ function autoResize() {
     el.style.overflowY = el.scrollHeight > maxHeight ? "auto" : "hidden"
 }
 function onInputKeydown(e) {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    // Enter also confirms an IME composition, which is not a send.
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault()
         if (!busy.value && input.value.trim().length >= 2) send()
     }
@@ -1327,31 +1386,28 @@ const settleImageMessage = async (botMsg, blob, prompt) => {
     // not it can be persisted.
     botMsg.content = ''
     botMsg.html = ''
-    botMsg.imageUrl = URL.createObjectURL(blob)
+    botMsg.imageUrl = createImageUrl(imageId, blob)
     botMsg.imageId = imageId
-    botMsg.imageBlob = blob
     botMsg.imageInfo = { id: imageId, blob, prompt }
-    images.push(botMsg.imageInfo)
 
     status.value = 'Image generated'
     connectionStatus.value = 'connected'
 
+    // The conversation first: a new chat only gets its id when it is saved, and
+    // an image stored without one is never cleaned up with its chat.
+    await persistCurrentConversation()
+
     try {
         await persistImage({ id: imageId, messageId: botMsg.id, blob, prompt })
-        await persistCurrentConversation()
     } catch (err) {
         console.warn('Failed to persist image:', err)
     }
 }
 
-const failImageMessage = (botMsg, error) => {
-    const errorMsg = error.message || 'An unexpected error occurred'
-
-    botMsg.content = `Error: ${errorMsg}`
-    botMsg.html = `<span style="color:#dc3545;">Error: ${escapeHtml(errorMsg)}</span>`
-    status.value = `Error: ${errorMsg}`
-    connectionStatus.value = 'disconnected'
-    showToast(errorMsg, { type: 'error' })
+const failImageMessage = async (botMsg, error) => {
+    botMsg.content = ''
+    reportFailure(botMsg, error)
+    await persistCurrentConversation()
 }
 
 async function runImageGeneration(botMsg, prompt) {
@@ -1364,7 +1420,7 @@ async function runImageGeneration(botMsg, prompt) {
         const { blob } = await generateImage(prompt)
         await settleImageMessage(botMsg, blob, prompt)
     } catch (error) {
-        failImageMessage(botMsg, error)
+        await failImageMessage(botMsg, error)
     } finally {
         isSending.value = false
     }
@@ -1386,6 +1442,7 @@ function requestImage(prompt) {
 
     return runImageGeneration(botMsg, prompt)
 }
+
 // An image request has no tokens to stream, so `streaming` is never set on its
 // placeholder. This stands in for it: the bubble shows the waiting dots and,
 // like a streaming text bubble, no action row until there is something to act
@@ -1395,8 +1452,12 @@ const isImagePending = (msg) => !!msg.isImage && !msg.imageUrl && !msg.html
 // Refining is an ordinary prompt: the button only says which image it applies
 // to, then the textarea is used exactly as it is for anything else.
 function beginImageEdit(imageInfo) {
-    if (isOllama.value) return showToast('Select OpenAI to edit images.')
     if (!imageInfo) return
+
+    if (isOllama.value) {
+        showToast('Select OpenAI to edit images.', { type: 'warning' })
+        return
+    }
 
     editingImage.value = imageInfo
     activePromptMode.value = PROMPT_MODES.IMAGE
@@ -1423,7 +1484,7 @@ async function runImageEdit(botMsg, instruction, prompt, source) {
         const { blob } = await generateImageEdit(sourceBlob, instruction)
         await settleImageMessage(botMsg, blob, prompt)
     } catch (error) {
-        failImageMessage(botMsg, error)
+        await failImageMessage(botMsg, error)
     } finally {
         isSending.value = false
     }
@@ -1471,9 +1532,8 @@ async function requestImageEdit(instruction, target) {
 // caption, which for a refinement is the subject and the instruction run
 // together. That still produces a picture.
 async function retryImageMessage(botMsg, userMsg) {
-    if (isOllama.value) return showToast('Select OpenAI to retry images.')
-    if (busy.value) {
-        showToast('Already working. Please wait for the current request.', { type: 'warning' })
+    if (isOllama.value) {
+        showToast('Select OpenAI to retry images.', { type: 'warning' })
         return
     }
 
@@ -1549,20 +1609,60 @@ const budgetOptions = () => ({
 // has navigated away from has to still be there next session -- along with the
 // head pointer that says which branch to reopen on.
 const persistCurrentConversation = async () => {
+    const tree = serializeTree()
+
+    // Nothing was ever saved and nothing is left: do not create an empty chat.
+    if (!currentConversationId.value && !tree.nodes.length) return
+
     try {
-        await saveConversation(serializeTree())
+        await saveConversation(tree)
     } catch (err) {
         console.warn('Failed to save conversation:', err)
     }
+}
+
+// The finished answer with its failure, if any, beneath it. Whatever text got
+// through stays visible: it is also what later turns send back to the model.
+const renderAnswerHtml = (content, errorText) => {
+    const answer = content ? finalizeMarkdown(content) : ''
+    const error = errorText ? `<div class="message-error">${escapeHtml(errorText)}</div>` : ''
+
+    return answer + error
+}
+
+// errorText is kept apart from content so it is shown, copied and saved, but
+// never sent to the model as something it said.
+const reportFailure = (botMsg, error) => {
+    const message = error.message || 'An unexpected error occurred'
+
+    botMsg.errorText = `Error: ${message}`
+    botMsg.html = renderAnswerHtml(botMsg.content, botMsg.errorText)
+    status.value = botMsg.errorText
+    connectionStatus.value = 'disconnected'
+    showToast(message, { type: 'error' })
+}
+
+const PROVIDER_STAGES = {
+    waiting: 'Waiting for Ollama to respond',
+    connected: 'Ollama connected · waiting for first token',
+    thinking: 'Ollama is thinking',
+    streaming: 'Receiving answer from Ollama',
 }
 
 // Runs one assistant turn against an existing placeholder bubble. Shared by
 // the normal send path, retry, and edit-and-resend, all of which differ only in
 // how the history ahead of the turn was assembled.
 async function runTurn({ prompt, botMsg, disableThinking }) {
-    if (!modelsLoaded.value) return showToast('Wait for the model list to load.')
+    isSending.value = true
     connectionStatus.value = 'connecting'
-    const selection = { provider: provider.value, modelKey: currentModelKey.value, ollamaBudget: ollamaBudget.value }
+
+    const selection = {
+        provider: provider.value,
+        modelKey: currentModelKey.value,
+        ollamaBudget: ollamaBudget.value,
+    }
+    const useWebSearch = isWebSearchMode.value
+    const searchable = selection.provider === 'openai' && hasEnabledSources.value
     const sendingStatus = `Sending to ${providerLabel.value}...`
     status.value = sendingStatus
 
@@ -1580,12 +1680,9 @@ async function runTurn({ prompt, botMsg, disableThinking }) {
     // query. That is why the model is also given search_documents: it can
     // re-run the search with better phrasing when this comes back thin.
     let ragContext = ''
-    // Captured per turn: reading the composable's lastCitations at the end of
-    // the turn would carry the previous conversation's sources into a reply
-    // that never retrieved anything.
     let turnCitations = []
 
-    if (selection.provider === 'openai' && hasEnabledSources.value) {
+    if (searchable) {
         status.value = 'Searching documents...'
         const retrieved = await safeRetrieve(prompt)
         ragContext = retrieved.context
@@ -1593,7 +1690,6 @@ async function runTurn({ prompt, botMsg, disableThinking }) {
     } else {
         // No retrieval this turn, so nothing stale should be left behind for
         // the context widget to report either.
-        lastCitations.value = []
         lastResolvedRagTokens.value = 0
     }
 
@@ -1605,23 +1701,17 @@ async function runTurn({ prompt, botMsg, disableThinking }) {
             ...selection,
             disableThinking,
             reasoning: activeReasoning.value,
-            useWebSearch: isWebSearchMode.value,
+            useWebSearch,
             docContext: docContext.value,
             docName: docName.value,
             ragContext,
             // Only offered when there is something to search; advertising it
             // over an empty index just invites a wasted round trip.
-            enableDocumentSearch: selection.provider === 'openai' && hasEnabledSources.value,
-            onProviderStatus: stage => {
-                status.value = {
-                    waiting: 'Waiting for Ollama to respond',
-                    connected: 'Ollama connected · waiting for first token',
-                    thinking: 'Ollama is thinking',
-                    streaming: 'Receiving answer from Ollama',
-                }[stage] || sendingStatus
+            enableDocumentSearch: searchable,
+            onProviderStatus: (stage) => {
+                status.value = PROVIDER_STAGES[stage] || sendingStatus
             },
-            onToolStatus: (calls) => {
-                toolStatus.value = calls.map((c) => c.name).join(', ')
+            onToolStatus: () => {
                 status.value = 'Searching documents...'
             },
             onToolCall: async (name, args) => {
@@ -1650,13 +1740,19 @@ async function runTurn({ prompt, botMsg, disableThinking }) {
         botMsg.stats = result.stats.rounds ? result.stats : null
         botMsg.timestamp = Date.now()
         botMsg.citations = turnCitations.length ? [...turnCitations] : null
-        toolStatus.value = ''
 
-        // Injected documents aren't part of selected.tokens. Don't attribute
-        // their cost to ordinary messages when calibrating the history meter.
-        if (modelId && !docContext.value && !ragContext && !result.aborted) {
-            estimatorRatio[modelId] = nextHistoryRatio(estimatorRatio[modelId] || 1,
-                selected.tokens, result.stats.firstRoundInput, registry.systemPromptTokens)
+        // Injected documents and web results are billed as input but are not part
+        // of selected.tokens. Don't attribute their cost to ordinary messages
+        // when calibrating the history meter.
+        const hasExtraInput = docContext.value || ragContext || useWebSearch
+
+        if (modelId && !hasExtraInput && !result.aborted) {
+            estimatorRatio[modelId] = nextHistoryRatio(
+                estimatorRatio[modelId] || 1,
+                selected.tokens,
+                result.stats.firstRoundInput,
+                registry.systemPromptTokens,
+            )
         }
 
         await persistCurrentConversation()
@@ -1664,22 +1760,25 @@ async function runTurn({ prompt, botMsg, disableThinking }) {
         // Fire-and-forget: the title is cosmetic and its model call should not
         // hold up the next message.
         if (!result.aborted && result.text) {
-            maybeGenerateTitle(currentConversationId.value, selection).catch((err) => console.warn('Title generation failed:', err))
+            maybeGenerateTitle(currentConversationId.value, selection).catch((err) =>
+                console.warn('Title generation failed:', err),
+            )
         }
 
-        status.value = result.aborted ? 'Stopped' : result.stats.truncated ? 'Stopped at length limit' : 'Response completed'
+        if (result.aborted) status.value = 'Stopped'
+        else if (result.stats.truncated) status.value = 'Stopped at length limit'
+        else status.value = 'Response completed'
+
         connectionStatus.value = 'connected'
     } catch (e) {
-        status.value = 'Error: ' + (e.message || 'An unexpected error occurred')
-        connectionStatus.value = 'disconnected'
-        showToast(e.message || 'An unexpected error occurred', { type: 'error' })
-        botMsg.errorText = status.value
+        reportFailure(botMsg, e)
         botMsg.retryWithoutThinking = e.retryWithoutThinking === true
         botMsg.failedModel = modelId
-        botMsg.html = `<span style="color:#dc3545;">${escapeHtml(botMsg.errorText)}</span>`
         botMsg.streaming = false
-        toolStatus.value = ''
+
+        await persistCurrentConversation()
     } finally {
+        isSending.value = false
         await nextTick()
         autoResize()
         scrollToBottom()
@@ -1704,10 +1803,8 @@ const appendBotPlaceholder = (parentId) =>
     )
 
 async function send() {
-    if (!modelsLoaded.value || isStreaming.value) return
-
     const prompt = input.value.trim()
-    if (!prompt) return
+    if (!prompt || !canStartTurn()) return
 
     input.value = ''
     autoResize()
@@ -1751,7 +1848,7 @@ const findPrecedingUserMessage = (botMsg) => findAncestor(botMsg.id, 'user')
 // conversation below the fork, not just the one bubble, so a follow-up written
 // against the old answer is never left stranded under the new one.
 async function onSelectBranch(msg, delta) {
-    if (isStreaming.value) return
+    if (refuseWhileBusy()) return
     if (!selectBranch(msg.id, delta)) return
 
     // Both are anchored to a message id that may have just left the path.
@@ -1781,7 +1878,8 @@ const copiedMessageId = ref(null)
 let copiedResetTimer = null
 
 const onCopyMessage = async (msg) => {
-    const ok = await copyToClipboard(messageCopyText(msg), msg.role === 'user' ? 'Prompt copied' : 'Answer copied')
+    const label = msg.role === 'user' ? 'Prompt copied' : 'Answer copied'
+    const ok = await copyToClipboard(messageCopyText(msg), label)
     if (!ok) return
 
     copiedMessageId.value = msg.id
@@ -1797,10 +1895,7 @@ const onCopyMessage = async (msg) => {
 // click away on the switcher, so nothing is discarded and there is nothing to
 // confirm away first.
 async function onRetryMessage(botMsg, disableThinking) {
-    if (isStreaming.value) {
-        showToast('Already streaming. Please wait or press Stop.', { type: 'warning' })
-        return
-    }
+    if (!canStartTurn()) return
 
     const userMsg = findPrecedingUserMessage(botMsg)
 
@@ -1830,10 +1925,7 @@ async function onRetryMessage(botMsg, disableThinking) {
 // subtree under the prompt -- every alternative answer to it and everything
 // they led to -- which is why the count is spelled out before it happens.
 async function onDeleteMessage(botMsg) {
-    if (isStreaming.value) {
-        showToast('Already streaming. Please wait or press Stop.', { type: 'warning' })
-        return
-    }
+    if (refuseWhileBusy()) return
 
     const node = getNode(botMsg.id)
     if (!node) return
@@ -1863,15 +1955,19 @@ async function onDeleteMessage(botMsg) {
         }
     }
 
+    // With its last message gone there is no chat left to keep in the sidebar.
+    if (!selectedPath.value.length && currentConversationId.value) {
+        await removeConversation(currentConversationId.value)
+        showEmptyChat()
+        return
+    }
+
     await persistCurrentConversation()
     status.value = 'Exchange deleted'
 }
 
 function beginEditPrompt(msg) {
-    if (isStreaming.value) {
-        showToast('Already streaming. Please wait or press Stop.', { type: 'warning' })
-        return
-    }
+    if (refuseWhileBusy()) return
 
     editingMessageId.value = msg.id
     editDraft.value = msg.content
@@ -1882,6 +1978,14 @@ function cancelEditPrompt() {
     editDraft.value = ''
 }
 
+function onEditEnter(event, msg) {
+    // Enter also confirms an IME composition, which is not a send.
+    if (event.isComposing) return
+
+    event.preventDefault()
+    confirmEditPrompt(msg)
+}
+
 // Rewrites a prompt and re-runs from that point. The rewrite goes in beside
 // the original rather than over it, so the old wording and the turns that
 // answered it survive on their own branch -- nothing is discarded, so nothing
@@ -1889,8 +1993,7 @@ function cancelEditPrompt() {
 async function confirmEditPrompt(msg) {
     const newPrompt = editDraft.value.trim()
 
-    if (!newPrompt) return
-    if (isStreaming.value) return
+    if (!newPrompt || !canStartTurn()) return
 
     const node = getNode(msg.id)
     if (!node) return
@@ -2083,6 +2186,9 @@ function applyRagSettings() {
 
 // --- Conversation sidebar ---
 
+const MISSING_IMAGE_HTML =
+    '<em style="color: var(--text-muted)">This image is no longer stored in this browser.</em>'
+
 // Rebuilds the message tree from a stored conversation and reopens it on the
 // branch its head pointer names. Stored records hold raw content only, so html
 // is re-derived here through the same finalize path a live response ends with.
@@ -2091,32 +2197,34 @@ function applyRagSettings() {
 // single unbranched trunk, so it opens unchanged and can be branched from that
 // point on.
 async function onOpenConversation(id) {
-    if (isStreaming.value) return
+    if (refuseWhileBusy()) return
 
     const conv = conversations.value.find((c) => c.id === id)
     if (!conv) return
 
     // The outgoing conversation's blob urls are about to go out of scope.
     releaseAllObjectUrls()
-    lastCitations.value = []
     lastResolvedRagTokens.value = 0
 
     currentConversationId.value = id
     welcomeMessage.value = null
+    openStatsFor.value = null
+    cancelEditPrompt()
 
     // Every node is hydrated, not just the ones on the selected path: the
     // branch arrows have to be able to walk onto an arm that is off screen.
     const restored = hydrateTree(conv, (stored) => ({
         role: stored.role === 'assistant' ? 'bot' : 'user',
         content: stored.content || '',
-        html: stored.role === 'assistant' ? finalizeMarkdown(stored.content || '') : '',
+        html: stored.role === 'assistant' ? renderAnswerHtml(stored.content, stored.errorText) : '',
         timestamp: stored.timestamp || Date.now(),
         stats: stored.stats || null,
     }))
 
     for (const msg of restored) {
-        if (!msg.image?.id) continue
+        if (!msg.image) continue
 
+        msg.isImage = true
         // Kept whether or not the bytes are still there, so a picture that
         // cannot be shown is not also dropped from the record on the next save.
         msg.imageId = msg.image.id
@@ -2128,9 +2236,15 @@ async function onOpenConversation(id) {
 
         // Swap the stored image id for a fresh object url.
         const url = await getImageObjectUrl(msg.image.id)
-        if (!url) continue
 
-        msg.isImage = true
+        // Another chat was opened while this one was still loading.
+        if (currentConversationId.value !== id) return
+
+        if (!url) {
+            msg.html ||= MISSING_IMAGE_HTML
+            continue
+        }
+
         msg.imageUrl = url
         // Carries no blob: the iterate flow reads the bytes back out of the
         // image store by id when it needs them.
@@ -2144,10 +2258,9 @@ async function onOpenConversation(id) {
 }
 
 function onNewChat() {
-    if (isStreaming.value) return
+    if (refuseWhileBusy()) return
 
     startNewConversation()
-    lastCitations.value = []
     lastResolvedRagTokens.value = 0
     addWelcomeMessage()
     input.value = ''
@@ -2175,6 +2288,9 @@ async function confirmRename() {
 }
 
 async function onDeleteConversation(conv) {
+    // A turn in progress would save itself back as a new, empty chat.
+    if (conv.id === currentConversationId.value && refuseWhileBusy()) return
+
     const ok = await confirm(`Delete "${conv.title}"? This cannot be undone.`, {
         title: 'Delete chat',
         okText: 'Delete',
@@ -2185,17 +2301,20 @@ async function onDeleteConversation(conv) {
 
     const wasCurrent = conv.id === currentConversationId.value
 
+    // The dialog can stay open while a turn starts.
+    if (wasCurrent && refuseWhileBusy()) return
+
     await removeConversation(conv.id)
 
-    if (wasCurrent) {
-        // Deleting the chat you are in leaves an empty screen; retrieval state
-        // has to go with it, or the next reply is captioned with the deleted
-        // conversation's sources.
-        lastCitations.value = []
-        lastResolvedRagTokens.value = 0
-        addWelcomeMessage()
-        status.value = 'Ready'
-    }
+    if (wasCurrent) showEmptyChat()
+}
+
+// Retrieval state has to go with the deleted chat, or the context meter keeps
+// counting its documents.
+function showEmptyChat() {
+    lastResolvedRagTokens.value = 0
+    addWelcomeMessage()
+    status.value = 'Ready'
 }
 
 async function onSendOrStop() {
@@ -2255,66 +2374,64 @@ const statsRows = (stats) => {
     return [identity, tokens, totals]
 }
 
-
-
 // --- Code Block Enhancement (Prism + Copy) ---
 function enhanceCodeBlocks(el) {
-    if (!el) return;
+    if (!el) return
     el.querySelectorAll('pre code').forEach((codeEl) => {
-        const pre = codeEl.closest('pre');
-        if (!pre || pre.dataset.enhanced === '1') return;
-        pre.dataset.enhanced = '1';
+        const pre = codeEl.closest('pre')
+        if (!pre || pre.dataset.enhanced === '1') return
+        pre.dataset.enhanced = '1'
 
-        const wrapper = document.createElement('div');
-        wrapper.className = 'code-block-wrapper';
+        const wrapper = document.createElement('div')
+        wrapper.className = 'code-block-wrapper'
 
         // Get language name
-        const langClass = [...codeEl.classList].find(c => c.startsWith('language-'));
-        const langName = langClass ? langClass.replace('language-', '') : 'code';
+        const langClass = [...codeEl.classList].find((c) => c.startsWith('language-'))
+        const langName = langClass ? langClass.replace('language-', '') : 'code'
 
         // Header
-        const header = document.createElement('div');
-        header.className = 'pre-header d-flex justify-content-between align-items-center';
+        const header = document.createElement('div')
+        header.className = 'pre-header d-flex justify-content-between align-items-center'
 
-        const label = document.createElement('span');
-        label.className = 'code-lang-label small';
-        label.textContent = langName;
+        const label = document.createElement('span')
+        label.className = 'code-lang-label small'
+        label.textContent = langName
 
-        const copyIcon = '<i class="bi bi-copy px-1"></i>';
-        const copiedIcon = '<i class="bi bi-check2 px-1"></i>';
+        const copyIcon = '<i class="bi bi-copy px-1"></i>'
+        const copiedIcon = '<i class="bi bi-check2 px-1"></i>'
 
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'btn btn-sm btn-outline-secondary copy-btn';
-        btn.innerHTML = copyIcon;
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = 'btn btn-sm btn-outline-secondary copy-btn'
+        btn.innerHTML = copyIcon
         btn.addEventListener('click', async () => {
             if (await copyToClipboard(codeEl.textContent, 'Code copied')) {
-                btn.innerHTML = copiedIcon;
-                setTimeout(() => { btn.innerHTML = copyIcon; }, COPY_FEEDBACK_MS);
+                btn.innerHTML = copiedIcon
+                setTimeout(() => { btn.innerHTML = copyIcon }, COPY_FEEDBACK_MS)
             }
-        });
+        })
 
-        header.appendChild(label);
-        header.appendChild(btn);
+        header.appendChild(label)
+        header.appendChild(btn)
 
         // Wrap
-        pre.parentNode?.insertBefore(wrapper, pre);
-        wrapper.appendChild(header);
-        wrapper.appendChild(pre);
+        pre.parentNode?.insertBefore(wrapper, pre)
+        wrapper.appendChild(header)
+        wrapper.appendChild(pre)
 
         // Grammar is fetched on demand, so this resolves after a network
         // round trip for a language not seen before.
-        highlightElement(codeEl);
-    });
+        highlightElement(codeEl)
+    })
 }
 
 watch(
     () => messages.value.length,
     async () => {
-        await nextTick();
-        scrollToBottom();
+        await nextTick()
+        scrollToBottom()
     }
-);
+)
 </script>
 
 <style>
@@ -2856,6 +2973,11 @@ main.flex-fill,
     margin: 0 4px 5px;
 }
 
+/* Model tags are case-sensitive, so they are shown as they are. */
+.model-control-section-title .text-none {
+    text-transform: none;
+}
+
 .model-control-hint {
     font-size: 0.72rem;
     color: var(--text-muted);
@@ -2918,6 +3040,10 @@ main.flex-fill,
     gap: 1px;
     font-size: 0.74rem;
     color: var(--text-primary);
+}
+
+.model-option-loaded {
+    color: #6ee7b7;
 }
 
 .model-option-check {
@@ -3240,6 +3366,11 @@ main.flex-fill,
    first token from making the bubble snap narrow then widen again. */
 .bot-message.streaming .message-content {
     min-width: 4em;
+}
+
+.message-error {
+    margin: 0.25rem;
+    color: var(--bs-danger);
 }
 
 .ollama-wait {

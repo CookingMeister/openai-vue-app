@@ -201,6 +201,16 @@ export const useConversations = () => {
         return record?.blob || null
     }
 
+    // Mints a url for bytes already in hand and tracks it for release.
+    const createImageUrl = (imageId, blob) => {
+        releaseObjectUrl(imageId)
+
+        const url = URL.createObjectURL(blob)
+        objectUrls.set(imageId, url)
+
+        return url
+    }
+
     const getImageObjectUrl = async (imageId) => {
         if (!imageId) return null
 
@@ -210,17 +220,20 @@ export const useConversations = () => {
         const record = await getImage(imageId)
         if (!record?.blob) return null
 
-        const url = URL.createObjectURL(record.blob)
-        objectUrls.set(imageId, url)
-
-        return url
+        return createImageUrl(imageId, record.blob)
     }
 
     // --- Title generation ---
 
     // Fire-and-forget: a failed title leaves the fallback in place and must
     // never disturb the conversation it is naming.
-    const maybeGenerateTitle = async (conversationId = currentConversationId.value, selection = {}) => {
+    //
+    // `selection` names the provider and model that answered, so an Ollama chat
+    // is never titled by a cloud model.
+    const maybeGenerateTitle = async (
+        conversationId = currentConversationId.value,
+        selection = {},
+    ) => {
         if (!conversationId) return
         if (titleGenerationInFlight.has(conversationId)) return
 
@@ -265,6 +278,7 @@ export const useConversations = () => {
         startNewConversation,
         persistImage,
         getImageBlob,
+        createImageUrl,
         getImageObjectUrl,
         releaseObjectUrl,
         releaseAllObjectUrls,

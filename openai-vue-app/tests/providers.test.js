@@ -73,7 +73,7 @@ test('manual discovery, streamed chat and title use one profile without OpenAI c
     const budget = { contextWindow: 8192, defaultMax: 2048, setContext: true }
     models.applyConnection('remote', selection.modelKey, models.models.value, budget)
     assert.equal(models.activeModel.value.contextWindow, 8192)
-    assert.equal(models.savedBudget('local', selection.modelKey), undefined)
+    assert.equal(models.savedBudget('local', selection.modelKey), null)
     assert.equal(upstream.length, 2, 'saving should not probe the server')
     const turn = { ...selection, ollamaBudget: models.ollamaBudget.value }
     const stages = []
@@ -147,7 +147,7 @@ test('unknown profiles and unsupported tools never fall back to OpenAI', async t
     assert.equal(fetch.mock.callCount(), 0)
 })
 
-test('a stalled Ollama request times out before receiving headers', async t => {
+test('a silent Ollama gets time to load and read the prompt before timing out', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] })
     t.mock.method(globalThis, 'fetch', (_, { signal }) => new Promise((resolve, reject) => {
         signal.addEventListener('abort', () => reject(signal.reason), { once: true })
@@ -155,9 +155,31 @@ test('a stalled Ollama request times out before receiving headers', async t => {
     const res = sink()
     const pending = chat.streamChatCompletion({ body: { input, ...selection, provider: 'local' } }, res)
     assert.match(res.text, /waiting/)
+    // A 100k-token prompt on a partly offloaded model takes minutes to read.
+    t.mock.timers.tick(240000)
+    await Promise.resolve()
+    assert.doesNotMatch(res.text, /provider.error/)
+    t.mock.timers.tick(60000)
+    await pending
+    assert.match(res.text, /No Ollama data for 285 seconds \(stage: waiting\)/)
+})
+
+test('once tokens flow, a two minute gap is a stall', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    let started
+    const streaming = new Promise(resolve => { started = resolve })
+    t.mock.method(globalThis, 'fetch', async (_, { signal }) => new Response(new ReadableStream({ start(c) {
+        c.enqueue(Buffer.from('{"message":{"content":"partial"}}\n'))
+        signal.addEventListener('abort', () => c.error(signal.reason), { once: true })
+    } })))
+    const res = sink()
+    const write = res.write
+    res.write = function (chunk) { write.call(this, chunk); if (/partial/.test(chunk)) started() }
+    const pending = chat.streamChatCompletion({ body: { input, ...selection, provider: 'local' } }, res)
+    await streaming
     t.mock.timers.tick(120001)
     await pending
-    assert.match(res.text, /No Ollama data/)
+    assert.match(res.text, /No Ollama data for 120 seconds \(stage: streaming\)/)
 })
 
 test('thinking-only second turn reports the stop reason and retries only on request', async t => {

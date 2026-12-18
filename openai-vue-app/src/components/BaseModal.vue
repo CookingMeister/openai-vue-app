@@ -1,3 +1,9 @@
+<script>
+// Open dialogs, oldest first. A confirmation can open over another dialog, and
+// only the one on top may answer the keyboard.
+const openDialogs = []
+</script>
+
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 
@@ -34,7 +40,11 @@ const focusable = () =>
         (el) => el.offsetParent !== null || el === document.activeElement,
     )
 
+const dialogKey = Symbol('dialog')
+
 const onKeydown = (event) => {
+    if (openDialogs.at(-1) !== dialogKey) return
+
     if (event.key === 'Escape') {
         event.preventDefault()
         emit('close')
@@ -64,6 +74,7 @@ let previouslyFocused = null
 let restoreOverflow = ''
 
 onMounted(async () => {
+    openDialogs.push(dialogKey)
     previouslyFocused = document.activeElement
     restoreOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
@@ -77,6 +88,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+    openDialogs.splice(openDialogs.indexOf(dialogKey), 1)
     document.removeEventListener('keydown', onKeydown)
     document.body.style.overflow = restoreOverflow
     previouslyFocused?.focus?.()
