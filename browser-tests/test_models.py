@@ -151,6 +151,17 @@ def test_custom_budget_is_saved_and_sent(open_chat):
     assert last_chat()['options']['num_predict'] == 777
 
 
+def test_model_cannot_be_changed_while_a_question_runs(open_chat):
+    chat = open_chat('slow:1')
+    menu = chat.page.locator('.model-control-btn')
+    connections = chat.page.locator('[aria-label=Connections]')
+    chat.ask('hello there')
+    chat.page.wait_for_selector('.bot-message.streaming')
+    assert menu.is_disabled() and connections.is_disabled()
+    chat.wait()
+    assert menu.is_enabled() and connections.is_enabled()
+
+
 def test_loaded_state_follows_the_server(open_chat):
     def is_loaded():
         text = panel(chat)
