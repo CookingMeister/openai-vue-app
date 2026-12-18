@@ -218,7 +218,6 @@ export const useChatStream = () => {
         metadata = null,
         onDelta = null,
         onToolCall = null,
-        onToolStatus = null,
         onProviderStatus = null,
     }) => {
         const state = {
@@ -251,7 +250,7 @@ export const useChatStream = () => {
                 state.functionCalls = []
                 state.completed = false
 
-                // Out of rounds: without the tool the model has to answer from
+                // Out of rounds: without its tools the model has to answer from
                 // what it has already found.
                 const outOfRounds = toolMessages.length > 0 && toolRounds >= MAX_TOOL_ROUNDS
 
@@ -265,7 +264,7 @@ export const useChatStream = () => {
                         ollamaBudget,
                         think,
                         reasoning,
-                        useWebSearch,
+                        useWebSearch: useWebSearch && !outOfRounds,
                         enableDocumentSearch: enableDocumentSearch && !outOfRounds,
                         toolMessages: toolMessages.length ? toolMessages : undefined,
                         // Only on the first round: a continuation carries just the
@@ -340,7 +339,6 @@ export const useChatStream = () => {
                 }
 
                 toolRounds += 1
-                onToolStatus?.(calls)
 
                 // Every call is answered, including ones that throw: a
                 // function_call without its output is a malformed round and the
@@ -352,7 +350,7 @@ export const useChatStream = () => {
 
                     try {
                         const args = call.arguments ? JSON.parse(call.arguments) : {}
-                        output = await onToolCall(call.name, args)
+                        output = await onToolCall(call.name, args, controller.signal)
                     } catch (err) {
                         output = { ok: false, error: err.message || 'Tool call failed' }
                     }

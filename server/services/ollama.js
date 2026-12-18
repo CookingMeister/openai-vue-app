@@ -413,7 +413,8 @@ const describeEmptyAnswer = (part, { sawThinking, options }) => {
 
 // Translates Ollama NDJSON into the same events the existing Vue stream consumes.
 // `think` left undefined is dropped from the request, so the model decides. A
-// model that cannot call tools gets `messagesWithoutTools` instead.
+// model that cannot call tools gets `messagesWithoutTools` instead, or an error if
+// that is null because the turn depends on them.
 export const streamOllama = async (
     res,
     { provider, model, messages, options, think, tools, messagesWithoutTools = messages },
@@ -463,6 +464,12 @@ export const streamOllama = async (
             // Ollama checks this before it loads anything, so asking again is
             // cheap, and saves inspecting every model beforehand.
             if (!tools || !err.toolsUnsupported) throw err
+
+            if (!messagesWithoutTools) {
+                throw new OllamaError(
+                    'This model cannot use tools, which web search needs. Turn off Web Search or choose another model.',
+                )
+            }
 
             console.info(`[Ollama:${provider}] ${model} cannot call tools, continuing without`)
             response = await ask({ messages: messagesWithoutTools })

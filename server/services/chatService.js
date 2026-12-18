@@ -2,7 +2,7 @@ import axios from 'axios'
 
 import { getModel, DEFAULT_MODEL_KEY, MODELS } from '../config/models.js'
 import { SYSTEM_PROMPT } from '../config/systemPrompt.js'
-import { contextInstructions, describeSources } from '../config/contextInstructions.js'
+import { contextInstructions, describeSources, webInstructions } from '../config/contextInstructions.js'
 import {
     generationOptions,
     readToolMessages,
@@ -49,6 +49,35 @@ const SEARCH_DOCUMENTS_TOOL = {
     strict: true,
 }
 
+// For Ollama models only: OpenAI has a web search of its own. The client runs
+// these too, through /api/web, so that a turn has one tool loop.
+const WEB_TOOLS = [
+    {
+        name: 'web_search',
+        description:
+            'Searches the public web and returns the best matching pages, each with an [id], title, URL, date and a short extract. Use it for recent events, facts that may have changed, and anything you are not certain of.',
+        parameters: {
+            properties: {
+                query: {
+                    type: 'string',
+                    description:
+                        'What to look for, as a full description rather than bare keywords. It must make sense without the conversation.',
+                },
+            },
+        },
+    },
+    {
+        name: 'read_web_page',
+        description:
+            'Opens one web page and returns its text. Only works for a URL returned by web_search or written by the user. Use it when an extract is not enough to answer.',
+        parameters: {
+            properties: {
+                url: { type: 'string', description: 'The URL, exactly as it was given.' },
+            },
+        },
+    },
+]
+
 // The client picks a reasoning effort, but it does not get to decide whether
 // the model accepts one. Sending `reasoning` to a model without reasoning
 // options is a 400, and sending an effort outside the model's own list is a
@@ -80,17 +109,21 @@ const cleanSourceNames = (sources) =>
         .slice(0, MAX_SOURCE_NAMES)
         .map((name) => name.replace(/\s+/g, ' ').trim().slice(0, MAX_SOURCE_NAME_LENGTH))
 
-// What this turn's documents add to the request: which ones can be searched, how
-// to use the text supplied, then that text. Empty when there are none.
+// What this turn adds to the request: how to search the web, which documents can
+// be searched, how to use the text supplied, then that text. Often empty.
 const buildContext = ({
     docContext = '',
     docName = '',
     ragContext = '',
     documentSources = [],
     canSearch = false,
+    canSearchWeb = false,
 }) => {
     const names = cleanSourceNames(documentSources)
-    const sources = names.length ? [describeSources(names, canSearch)] : []
+    const sources = [
+        ...(canSearchWeb ? [webInstructions(new Date().toLocaleDateString('en-CA'))] : []),
+        ...(names.length ? [describeSources(names, canSearch)] : []),
+    ]
     const hasDoc = !!docContext.trim()
     const hasRag = !!ragContext.trim()
 
@@ -247,8 +280,8 @@ const buildPayload = ({
     return payload
 }
 
-// Web search is refused rather than dropped, so a request never quietly does
-// less than was asked, and nothing falls back to OpenAI.
+// Anything that cannot be done is refused rather than dropped, so a request never
+// quietly does less than was asked, and nothing falls back to OpenAI.
 const streamOllamaChat = async (req, res) => {
     const {
         provider,
@@ -266,10 +299,12 @@ const streamOllamaChat = async (req, res) => {
         documentSources,
     } = req.body
 
-    if (!validSelection(provider, modelKey) || previousResponseId || useWebSearch) {
-        res.status(400).json({ error: 'Select an available Ollama model and turn off web search.' })
+    if (!validSelection(provider, modelKey) || previousResponseId) {
+        res.status(400).json({ error: 'Select an available Ollama model.' })
         return
     }
+
+    const canSearchWeb = useWebSearch === true
 
     const options = generationOptions(ollamaBudget)
     if (!options) {
@@ -299,10 +334,12 @@ const streamOllamaChat = async (req, res) => {
             ragContext,
             documentSources,
             canSearch,
+            canSearchWeb,
         }),
         ...rounds,
     ]
     const canSearch = enableDocumentSearch === true
+    const tools = [...(canSearch ? [SEARCH_DOCUMENTS_TOOL] : []), ...(canSearchWeb ? WEB_TOOLS : [])]
 
     await streamOllama(res, {
         provider,
@@ -310,8 +347,10 @@ const streamOllamaChat = async (req, res) => {
         messages: messagesFor(canSearch),
         options,
         think,
-        tools: canSearch ? [toOllamaTool(SEARCH_DOCUMENTS_TOOL)] : undefined,
-        messagesWithoutTools: messagesFor(false),
+        tools: tools.length ? tools.map(toOllamaTool) : undefined,
+        // Documents were already searched once for this question, so a model without
+        // tools can still use them. It has no way at all to search the web.
+        messagesWithoutTools: canSearchWeb ? null : messagesFor(false),
     })
 }
 

@@ -198,9 +198,9 @@ test('token limits are server enforced and context changes are opt-in', () => {
     }
 })
 
-test('unknown profiles and unsupported tools never fall back to OpenAI', async t => {
+test('unknown profiles and continued OpenAI responses never fall back to OpenAI', async t => {
     const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected request') })
-    for (const extra of [{ provider: 'invalid' }, { useWebSearch: true }, { previousResponseId: 'resp_1' }]) {
+    for (const extra of [{ provider: 'invalid' }, { previousResponseId: 'resp_1' }]) {
         const res = sink()
         await chat.streamChatCompletion({ body: { input, ...selection, ...extra } }, res)
         assert.equal(res.code, 400)

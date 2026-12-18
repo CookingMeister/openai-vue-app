@@ -339,10 +339,16 @@
                                         </div>
                                         <div v-if="msg.citations?.length" class="response-citations small">
                                             <span class="citations-label">Sources:</span>
-                                            <span v-for="c in msg.citations" :key="c.idx" class="citation-chip"
-                                                v-bs-tooltip="`chunk ${c.chunkIndex} - similarity ${c.similarity.toFixed(3)}`">
-                                                [{{ c.idx }}] {{ c.source }}
-                                            </span>
+                                            <template v-for="c in msg.citations" :key="c.idx">
+                                                <a v-if="c.url" class="citation-chip" :href="c.url" target="_blank"
+                                                    rel="noopener noreferrer nofollow" v-bs-tooltip="c.url">
+                                                    [{{ c.idx }}] {{ c.title }}
+                                                </a>
+                                                <span v-else class="citation-chip"
+                                                    v-bs-tooltip="`chunk ${c.chunkIndex} - similarity ${c.similarity.toFixed(3)}`">
+                                                    [{{ c.idx }}] {{ c.source }}
+                                                </span>
+                                            </template>
                                         </div>
                                         <div v-if="!msg.streaming && !msg.isWelcome && !isImagePending(msg)"
                                             class="message-actions">
@@ -486,7 +492,7 @@
                                 <ul class="dropdown-menu cursor-pointer shadow">
                                     <li>
                                         <button class="dropdown-item d-flex align-items-center justify-content-between"
-                                            type="button" :disabled="isOllama" :aria-pressed="String(isWebSearchMode)"
+                                            type="button" :aria-pressed="String(isWebSearchMode)"
                                             @click="togglePromptMode('web-search')">
                                             <span class="d-flex align-items-center">
                                                 <i class="bi bi-globe me-2"></i>
@@ -537,7 +543,8 @@
                             </div>
 
                             <div v-if="activePromptMode" class="mode-pills">
-                                <span class="pill" :data-kind="activePromptMode">
+                                <span class="pill" :data-kind="activePromptMode"
+                                    v-bs-tooltip="isOllama ? 'The model\'s search terms go to Exa' : ''">
                                     <span class="pill-icon">
                                         <i :class="isImageMode ? 'bi bi-image' : 'bi bi-globe'"></i>
                                     </span>
@@ -826,6 +833,12 @@ import { base64ToBlob, toImageFileName, clickDownloadLink, IMAGE_MIME } from '@/
 
 import { thinkingLabel, useModels } from '@/composables/useModels.js'
 import { useChatStream } from '@/composables/useChatStream.js'
+import {
+    createWebTools,
+    MIN_WEB_SEARCH_TOKENS,
+    usedSources,
+    WEB_SEARCH_OVERHEAD,
+} from '@/composables/useWebSearch.js'
 import { useConversations } from '@/composables/useConversations.js'
 import { useMessageTree } from '@/composables/useMessageTree.js'
 import { deleteImagesForMessages } from '@/utils/db.js'
@@ -1021,8 +1034,8 @@ const providerLabel = computed(
     () => providers.value.find((p) => p.id === provider.value)?.label || 'Unavailable profile',
 )
 
-// Web search and images are OpenAI-only, so their state may not carry over to
-// the next provider.
+// Images are OpenAI-only, and web search uses a different service for each
+// provider, so neither may carry over to the next one.
 watch(provider, () => {
     clearPromptMode()
     lastResolvedRagTokens.value = 0
@@ -1731,7 +1744,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         modelKey: currentModelKey.value,
         ollamaBudget: ollamaBudget.value,
     }
-    const useWebSearch = isWebSearchMode.value
+    let useWebSearch = isWebSearchMode.value
     let searchable = canSearchDocuments.value
     const sendingStatus = `Sending to ${providerLabel.value}...`
     status.value = sendingStatus
@@ -1762,6 +1775,18 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
           })
         : Infinity
 
+    if (useWebSearch && isOllama.value) {
+        retrievalRoom -= WEB_SEARCH_OVERHEAD
+
+        if (retrievalRoom < MIN_WEB_SEARCH_TOKENS) {
+            useWebSearch = false
+            showToast(
+                'Answering without web search: no room left in the context. Raise it in Connections or start a new chat.',
+                { type: 'warning' },
+            )
+        }
+    }
+
     if (searchable && retrievalRoom / 2 < MIN_RETRIEVAL_TOKENS) {
         searchable = false
         showToast(
@@ -1791,6 +1816,41 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         lastResolvedRagTokens.value = 0
     }
 
+    const showStatus = (text) => {
+        status.value = text
+    }
+
+    // Only what this turn offers the model. Each resolves with the result to send
+    // back and the room it takes up.
+    const tools = {}
+
+    if (searchable) {
+        tools.search_documents = async (args, { maxTokens }) => {
+            showStatus('Searching documents...')
+            const result = await searchDocuments(args, { known: turnCitations, maxTokens })
+
+            const isNew = (c) => !turnCitations.some((known) => known.idx === c.idx)
+            turnCitations.push(...(result.snippets || []).filter(isNew))
+
+            return { result, tokens: estimateTokens(result.context) }
+        }
+    }
+
+    if (useWebSearch && isOllama.value) {
+        const web = createWebTools({
+            citations: turnCitations,
+            userText: apiInput
+                .filter((m) => m.role === 'user')
+                .map((m) => m.content)
+                .join('\n'),
+            onStatus: showStatus,
+            onSearchFailed: (reason) =>
+                showToast(`Web search failed: ${reason}`, { type: 'warning' }),
+        })
+        tools.web_search = web.search
+        tools.read_web_page = web.readPage
+    }
+
     try {
         status.value = sendingStatus
 
@@ -1810,11 +1870,8 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
             onProviderStatus: (stage) => {
                 status.value = PROVIDER_STAGES[stage] || sendingStatus
             },
-            onToolStatus: () => {
-                status.value = 'Searching documents...'
-            },
-            onToolCall: async (name, args) => {
-                if (name !== 'search_documents') {
+            onToolCall: async (name, args, signal) => {
+                if (!Object.hasOwn(tools, name)) {
                     return { ok: false, error: `Unknown tool: ${name}` }
                 }
 
@@ -1825,14 +1882,11 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
                     }
                 }
 
-                const result = await searchDocuments(args, {
-                    known: turnCitations,
+                const { result, tokens } = await tools[name](args, {
                     maxTokens: retrievalRoom,
+                    signal,
                 })
-
-                const isNew = (c) => !turnCitations.some((known) => known.idx === c.idx)
-                turnCitations.push(...(result.snippets || []).filter(isNew))
-                retrievalRoom -= estimateTokens(result.context)
+                retrievalRoom -= tokens
 
                 return result
             },
@@ -1857,7 +1911,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
 
         botMsg.stats = result.stats.rounds ? result.stats : null
         botMsg.timestamp = Date.now()
-        botMsg.citations = turnCitations.length ? [...turnCitations] : null
+        botMsg.citations = turnCitations.length ? usedSources(turnCitations, result.text) : null
 
         // Injected documents and web results are billed as input but are not part
         // of selected.tokens. Don't attribute their cost to ordinary messages
@@ -3851,6 +3905,16 @@ main.flex-fill,
     /* Long file names must not stretch the bubble. */
     max-width: 100%;
     overflow-wrap: anywhere;
+}
+
+a.citation-chip {
+    color: var(--text-info);
+    text-decoration: none;
+}
+
+a.citation-chip:hover,
+a.citation-chip:focus-visible {
+    border-color: var(--text-info);
 }
 
 /* Bounded so a large index scrolls inside the modal rather than pushing the
