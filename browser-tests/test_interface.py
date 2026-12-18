@@ -2,7 +2,7 @@
 
 import re
 
-from support import WATCH_STATUS, add_document, fake_embeddings
+from support import WATCH_STATUS, add_document, fake_embeddings, fake_openai, openai_answer
 
 RED = 'rgb(240, 117, 128)'
 PANEL = 'rgb(31, 41, 55)'
@@ -148,6 +148,28 @@ def test_model_menu_is_lined_up_and_spaced(open_chat):
 
 
 # --- Answers ---
+
+
+def test_links_are_readable(open_chat):
+    chat = open_chat()
+    text = 'See the [guide](https://example.com/a) and [`ref`](https://example.com/b).'
+    fake_openai(chat, openai_answer(text))
+    chat.ask_and_wait('hello there')
+    links = chat.page.locator('.bot-message a')
+    code = links.locator('code')
+
+    def colour(element):
+        return element.evaluate('(element) => getComputedStyle(element).color')
+
+    normal = colour(links.first)
+    assert contrast(normal, PANEL) >= 4.5
+    assert colour(code) == normal, 'code in a link does not look like one'
+    background = code.evaluate('(element) => getComputedStyle(element).backgroundColor')
+    assert contrast(normal, background) >= 4.5
+
+    links.first.hover()
+    assert colour(links.first) != normal
+    assert contrast(colour(links.first), PANEL) >= 4.5
 
 
 def test_progress_is_shown_only_in_the_footer(open_chat):

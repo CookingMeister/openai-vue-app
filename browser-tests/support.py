@@ -140,22 +140,23 @@ def sse(*events):
 
 SOME_TEXT = {'type': 'response.output_text.delta', 'delta': 'Some text'}
 
-OPENAI_ANSWER = sse(
-    {'type': 'response.output_text.delta', 'delta': 'Hello'},
-    {
-        'type': 'response.completed',
-        'response': {
-            'id': 'r',
-            'model': 'gpt',
-            'output': [],
-            'usage': {'input_tokens': 50, 'output_tokens': 5},
-        },
-    },
-)
+
+def openai_answer(text):
+    response = {
+        'id': 'r',
+        'model': 'gpt',
+        'output': [],
+        'usage': {'input_tokens': 50, 'output_tokens': 5},
+    }
+    return sse(
+        {'type': 'response.output_text.delta', 'delta': text},
+        {'type': 'response.completed', 'response': response},
+    )
 
 
-def fake_openai(chat, body=OPENAI_ANSWER):
+def fake_openai(chat, body=None):
     """Answers every chat request with `body`. Returns the requests as they come in."""
+    body = body or openai_answer('Hello')
     requests = []
 
     def answer(route):
