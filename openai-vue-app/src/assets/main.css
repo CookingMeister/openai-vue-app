@@ -29,6 +29,10 @@
     --text-placeholder: #a8b0bd;
     /* Bootstrap's red, light enough to read as text on these backgrounds. */
     --text-danger: #f07580;
+    /* Pop-up text, as light as the red. */
+    --text-success: #62c08f;
+    --text-warning: #e3b452;
+    --text-info: #7fabf5;
     --border-danger: rgba(240, 117, 128, 0.55);
     /* The same red for Bootstrap's own classes, such as .text-danger. */
     --bs-danger: var(--text-danger);

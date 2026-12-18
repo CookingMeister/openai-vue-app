@@ -2956,15 +2956,24 @@ main.flex-fill,
    the page; the toasts themselves have to opt back in or the close button
    cannot be clicked. */
 .app-toasts .toast {
+    --toast-color: var(--text-info);
     pointer-events: auto;
-    border: 0;
+    /* Outlined like the red buttons. Bootstrap marks its own colours !important. */
+    border: 1px solid color-mix(in srgb, var(--toast-color) 55%, transparent);
+    background-color: var(--bg-secondary) !important;
+    color: var(--toast-color) !important;
 }
 
-/* Outlined like the red buttons. Bootstrap marks its own colours !important. */
+.app-toasts .text-bg-success {
+    --toast-color: var(--text-success);
+}
+
+.app-toasts .text-bg-warning {
+    --toast-color: var(--text-warning);
+}
+
 .app-toasts .text-bg-danger {
-    border: 1px solid var(--border-danger);
-    background-color: var(--bg-secondary) !important;
-    color: var(--text-danger) !important;
+    --toast-color: var(--text-danger);
 }
 
 /*************************************************************
