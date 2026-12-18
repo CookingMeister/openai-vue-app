@@ -1,0 +1,141 @@
+"""Strata, a local server that speaks OpenAI's chat completions API."""
+
+import pytest
+
+from support import WATCH_STATUS, received, set_strata_state
+
+MODEL = 'strata-model'
+
+
+@pytest.fixture
+def open_strata(open_chat):
+    yield lambda **options: open_chat(MODEL, provider='strata', **options)
+    set_strata_state('')
+
+
+def last_request():
+    return received('STRATA')[-1]
+
+
+def test_model_context_and_thinking_levels_are_known_at_once(open_chat):
+    chat = open_chat()
+    chat.open_model_menu()
+    chat.page.select_option('#provider', 'strata')
+    option = chat.page.locator('.model-option', has_text=MODEL)
+    option.wait_for()
+    names = chat.page.locator('.model-option').all_inner_texts()
+    assert len(names) == 1, 'offers a model that would have to be loaded first'
+    assert '262,144 context' in names[0]
+    option.click()
+
+    # The same after a reload, without asking the server again.
+    for _ in range(2):
+        chat.open_model_menu()
+        chips = chat.page.locator('.reasoning-chip').all_inner_texts()
+        assert [chip.strip() for chip in chips] == ['Default', 'Off', 'Low', 'X High']
+        assert '262.1k' in chat.page.locator('.model-control-footer').inner_text()
+        chat.load()
+
+
+def test_answer_thinking_statistics_and_title(open_strata):
+    chat = open_strata()
+    chat.page.evaluate(WATCH_STATUS)
+    chat.ask_and_wait('hello there')
+    assert chat.answers()[-1] == 'Strata answers.'
+    assert 'Strata is thinking' in chat.status_history()
+    assert not [text for text in chat.status_history() if 'Ollama' in text]
+
+    request = last_request()
+    assert request['model'] == MODEL
+    assert request['messages'][-1] == {'role': 'user', 'content': 'hello there'}
+    assert 'reasoning_effort' not in request and 'max_tokens' not in request
+
+    [stats] = [node['stats'] for node in chat.saved()[0]['tree']['nodes'] if node.get('stats')]
+    assert (stats['inputTokens'], stats['outputTokens'], stats['cachedTokens']) == (1000, 120, 800)
+    assert stats['timing']['promptTokens'] == 200 and stats['timing']['outputMs'] == 4000
+
+    chat.page.wait_for_timeout(300)
+    assert chat.saved()[0]['title'] == 'Strata title'
+    assert received('STRATA-TITLE')[-1]['reasoning_effort'] == 'none'
+
+
+def test_thinking_choice_is_sent_in_its_own_words(open_strata):
+    chat = open_strata()
+    for choice, sent in (('X High', 'xhigh'), ('Off', 'none')):
+        chat.open_model_menu()
+        if chat.page.get_by_text('Check options').count():
+            chat.page.get_by_text('Check options').click()
+        chat.page.locator('.reasoning-chip').get_by_text(choice, exact=True).click()
+        chat.ask_and_wait('hello there')
+        assert last_request()['reasoning_effort'] == sent
+
+
+def test_split_tool_calls_are_put_together(open_strata):
+    chat = open_strata()
+    searches = len(received('EXA'))
+    chat.switch_on('Web Search')
+    chat.ask_and_wait('What is new?')
+    assert [search['query'] for search in received('EXA')[searches:]] == [
+        'first search',
+        'second search',
+    ]
+    assert 'Searched the web' in chat.page.locator('.web-search-note').inner_text()
+
+    call, *results = last_request()['messages'][-3:]
+    assert call['reasoning_content'] == 'I should look.'
+    assert call['tool_calls'][1]['function'] == {
+        'name': 'web_search',
+        'arguments': '{"query": "second search"}',
+    }
+    assert [result['tool_call_id'] for result in results] == ['call_1_0', 'call_1_1']
+
+
+def test_stop_reaches_the_server(open_strata):
+    chat = open_strata()
+    closed = len(received('STRATA-CLOSED'))
+    chat.ask('take your time')
+    chat.page.locator('.bot-message', has_text='Strata').wait_for()
+    chat.page.get_by_role('button', name='Stop').click()
+    chat.wait()
+    chat.page.wait_for_timeout(300)
+    assert received('STRATA-CLOSED')[closed:] == [False]
+    assert chat.answers()[-1] == 'Strata'
+
+
+@pytest.mark.parametrize(
+    ('state', 'question', 'explanation'),
+    [
+        ('locked', 'hello there', 'Check STRATA_REMOTE_API_KEY'),
+        ('other model', 'hello there', 'Strata no longer offers strata-model'),
+        ('', 'far too long', 'too long for the context'),
+        ('', 'break off', 'Strata reported a generation error'),
+    ],
+)
+def test_failure_is_explained(open_strata, state, question, explanation):
+    chat = open_strata()
+    set_strata_state(state)
+    requests = len(received('STRATA'))
+    chat.ask_and_wait(question)
+    answer = chat.answers()[-1]
+    assert explanation in answer
+    assert 'secret detail' not in answer and 'test-key' not in answer
+    assert len(received('STRATA')) - requests == (0 if state else 1)
+
+
+def test_connections_offers_only_what_strata_allows(open_chat):
+    chat = open_chat()
+    chat.open_connections()
+    chat.page.select_option('#connection-profile', 'strata')
+    chat.page.get_by_text('Test connection').click()
+    chat.page.get_by_text('1 model available').wait_for()
+    chat.page.fill('#connection-model', MODEL)
+    chat.page.get_by_text('Custom token budget').click()
+    dialog = chat.page.locator('#connectionsModal')
+    assert 'Request this context size' not in dialog.inner_text()
+    assert 'sent to Strata' in dialog.inner_text()
+    assert chat.page.get_by_label('Context window').input_value() == '262144'
+    chat.page.get_by_label('Max output').fill('777')
+    chat.page.get_by_role('button', name='Save and select').click()
+    chat.ask_and_wait('hello there')
+    assert last_request()['max_tokens'] == 777
+    assert 'test-key' not in chat.page.evaluate("async () => (await fetch('/api/models')).text()")

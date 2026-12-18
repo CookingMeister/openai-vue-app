@@ -68,7 +68,7 @@ const findModel = (key) =>
     models.value[0] ||
     null
 
-// --- Ollama models ---
+// --- Local models ---
 
 // One saved value per profile and model. Kept in memory as well, so a choice
 // still holds for the session when storage is unavailable. A null entry means
@@ -174,6 +174,7 @@ export const thinkingValues = (details) => {
 
 export const thinkingLabel = (value) => {
     if (typeof value === 'boolean') return value ? 'On' : 'Off'
+    if (value === 'xhigh') return 'X High'
     return value.charAt(0).toUpperCase() + value.slice(1)
 }
 
@@ -230,7 +231,14 @@ const listModels = async (id, signal) => {
         throw new Error(data?.error || `Could not list models (HTTP ${res.status})`)
     }
 
-    updateListed(id, (m) => withRunning(m, id, data.running))
+    // Some servers describe their models in the list already.
+    for (const [tag, details] of Object.entries(data.details || {})) {
+        detailsStore.set(id, tag, details)
+    }
+
+    updateListed(id, (m) =>
+        withRunning({ ...m, details: data.details?.[m.key] ?? m.details }, id, data.running),
+    )
     return data.models.map((tag) => toOllamaModel(id, tag, data.running))
 }
 
@@ -274,7 +282,7 @@ const discoverModels = async (id) => {
         }
 
         choices.value = list
-        if (!list.length) discoveryError.value = 'No installed models found.'
+        if (!list.length) discoveryError.value = 'No models found.'
     } catch (err) {
         discoveryError.value = err.message
     } finally {
@@ -390,7 +398,7 @@ export const useModels = () => {
         persistReasoning()
     }
 
-    // --- Thinking (Ollama) ---
+    // --- Thinking (local models) ---
 
     const thinkingOptions = computed(() =>
         provider.value === 'openai' ? [] : thinkingValues(activeModel.value?.details),

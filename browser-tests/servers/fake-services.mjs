@@ -1,4 +1,4 @@
-// A fake Ollama and a fake Exa. How the fake Ollama behaves depends on the model:
+// A fake Ollama, a fake Strata and a fake Exa. How the fake Ollama behaves depends on the model:
 //
 //   ok:1       thinks, then answers         midfail:1  breaks off mid-answer
 //   slow:1     pauses mid-answer            fail:1     returns HTTP 500
@@ -8,6 +8,9 @@
 //   tool:1     searches documents once      loop:1     never stops searching
 //   web:1      searches the web, then       evil:1     tries to open an address
 //              opens a result                          it made up
+//
+// What the fake Strata does depends on the question instead, and on its state, which
+// a test sets.
 //
 // Every request worth checking is printed as a word and its JSON body.
 import http from 'node:http'
@@ -147,6 +150,87 @@ const chat = async (body, res, json) => {
     })
 }
 
+// --- Strata ---
+
+// Behaves like the real one: it answers for any model name, sends comments while it
+// is busy, and sends a tool call in pieces.
+const STRATA_KEY = 'test-key'
+const STRATA_MODEL = 'strata-model'
+let strataState = ''
+
+const strataModels = (body, res, json, req) => {
+    if (strataState === 'locked' || req.headers.authorization !== `Bearer ${STRATA_KEY}`) {
+        return json({ error: { message: 'missing or wrong API key', type: 'invalid_api_key' } }, 401)
+    }
+
+    const loaded = strataState === 'other model' ? 'another-model' : STRATA_MODEL
+    const meta = { n_ctx: 262144, n_ctx_train: 1048576, reasoning_effort: ['off', 'low', 'xhigh'] }
+    return json({ data: [{ id: loaded, meta }, { id: 'not-loaded' }] })
+}
+
+const strataChat = async (body, res, json, req) => {
+    if (req.headers.authorization !== `Bearer ${STRATA_KEY}`) return json({}, 401)
+    if (!body.stream) {
+        record('STRATA-TITLE', body)
+        return json({ choices: [{ message: { content: 'Strata title' } }] })
+    }
+    record('STRATA', body)
+
+    const question = body.messages.findLast((m) => m.role === 'user').content
+    if (question.includes('far too long')) {
+        const message = 'prompt is too long: 300000 tokens, the limit is 262144'
+        return json({ error: { message, type: 'invalid_request_error' } }, 400)
+    }
+
+    const write = (event) => res.write(`data: ${JSON.stringify(event)}\n\n`)
+    const send = (delta, rest = {}) =>
+        write({ model: STRATA_MODEL, choices: [{ index: 0, delta, finish_reason: null }], ...rest })
+    const finish = (reason) => {
+        write({
+            choices: [{ index: 0, delta: {}, finish_reason: reason }],
+            usage: {
+                prompt_tokens: 1000,
+                completion_tokens: 120,
+                prompt_tokens_details: { cached_tokens: 800 },
+            },
+            timings: { prompt_n: 200, prompt_ms: 500, predicted_n: 120, predicted_ms: 4000 },
+        })
+        res.end('data: [DONE]\n\n')
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream')
+    res.write(': keep-alive\n\n')
+    send({ role: 'assistant', content: '' })
+
+    if (body.tools && !toolResults(body.messages)) {
+        const piece = (index, fn, id) => send({ tool_calls: [{ index, id, function: fn }] })
+        send({ reasoning_content: 'I should look.' })
+        for (const [index, query] of ['first', 'second'].entries()) {
+            piece(index, { name: 'web_search', arguments: '' }, `call_1_${index}`)
+            piece(index, { arguments: '{"query": "' })
+            piece(index, { arguments: `${query} search"}` })
+        }
+        return finish('tool_calls')
+    }
+
+    if (body.reasoning_effort !== 'none') send({ reasoning_content: 'hm' })
+    await sleep(150)
+    send({ content: 'Strata ' })
+
+    if (question.includes('break off')) {
+        write({ error: { message: 'secret detail', type: 'server_error' } })
+        return res.end()
+    }
+    if (question.includes('take your time')) {
+        res.on('close', () => record('STRATA-CLOSED', res.writableFinished))
+        await sleep(4000)
+        if (res.destroyed) return undefined
+    }
+
+    send({ content: 'answers.' })
+    return finish('stop')
+}
+
 // --- Exa ---
 
 const PAGES = [
@@ -185,6 +269,8 @@ const exa = async ({ params }, res, json) => {
 
 const routes = {
     '/exa': exa,
+    '/strata/v1/models': strataModels,
+    '/strata/v1/chat/completions': strataChat,
     '/api/chat': chat,
     '/api/generate': ({ model }, res, json) => {
         record('LOAD', model)
@@ -208,6 +294,11 @@ const routes = {
         if (model === 'gone:1') return json({}, 404)
         return json(DESCRIPTIONS[model] ?? DEFAULT_DESCRIPTION)
     },
+    // Only for the tests.
+    '/strata-state': ({ state }, res, json) => {
+        strataState = state
+        json({})
+    },
     // Only for the tests: what Ollama does to a model left idle.
     '/unload': (body, res, json) => {
         loaded.clear()
@@ -225,6 +316,6 @@ http.createServer(async (req, res) => {
     }
     const route = routes[req.url]
 
-    if (route) await route(raw ? JSON.parse(raw) : {}, res, json)
+    if (route) await route(raw ? JSON.parse(raw) : {}, res, json, req)
     else json({}, 404)
 }).listen(Number(process.env.FAKE_PORT), '127.0.0.1')

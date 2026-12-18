@@ -1,5 +1,11 @@
 import modelService from '../services/modelService.js'
 import { discover, inspectModel, loadModel, readRunning } from '../services/ollama.js'
+import {
+    discoverCompatible,
+    inspectCompatible,
+    isCompatible,
+    readCompatibleRunning,
+} from '../services/openaiCompatible.js'
 
 const handleList = (req, res) => {
     // Revalidate on every load so a model added to the registry shows up after
@@ -8,12 +14,15 @@ const handleList = (req, res) => {
     res.json(modelService.getRegistry())
 }
 
-const handleDiscover = (req, res) => discover(req, res)
+const forProvider = (compatible, ollama) => (req, res) =>
+    isCompatible(req.params.provider) ? compatible(req, res) : ollama(req, res)
 
-const handleRunning = (req, res) => readRunning(req, res)
+const handleDiscover = forProvider(discoverCompatible, discover)
 
-const handleInspect = (req, res) => inspectModel(req, res)
+const handleRunning = forProvider(readCompatibleRunning, readRunning)
 
-const handleLoad = (req, res) => loadModel(req, res)
+const handleInspect = forProvider(inspectCompatible, inspectModel)
+
+const handleLoad = forProvider(readCompatibleRunning, loadModel)
 
 export default { handleList, handleDiscover, handleRunning, handleInspect, handleLoad }

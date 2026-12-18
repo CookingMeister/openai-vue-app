@@ -25,6 +25,8 @@ BACKEND_ENV = {
     'OLLAMA_LOCAL_URL': FAKE_URL,
     'OLLAMA_REMOTE_URL': FAKE_URL,
     'OLLAMA_MAX_CONTEXT': '',
+    'STRATA_REMOTE_URL': f'{FAKE_URL}/strata/v1',
+    'STRATA_REMOTE_API_KEY': 'test-key',
 }
 
 
@@ -111,14 +113,14 @@ def pytest_runtest_makereport(item, call):
 
 @pytest.fixture
 def open_chat(browser, request):
-    """Opens the app in a fresh browser profile, with an Ollama model if one is named.
+    """Opens the app in a fresh browser profile, with a local model if one is named.
 
     A test also fails if Vue warned about anything along the way.
     """
     chats = []
 
-    def open_chat(model=None, budget=None, load=True):
-        chat = Chat(browser, model, budget)
+    def open_chat(model=None, budget=None, load=True, provider='local'):
+        chat = Chat(browser, model, budget, provider)
         chats.append(chat)
         if load:
             chat.load()

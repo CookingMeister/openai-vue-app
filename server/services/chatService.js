@@ -7,10 +7,15 @@ import {
     generationOptions,
     readToolMessages,
     streamOllama,
-    toOllamaTool,
+    toPlainTool,
     validSelection,
     validThinking,
 } from './ollama.js'
+import {
+    readCompatibleToolMessages,
+    streamCompatible,
+    validCompatibleSelection,
+} from './openaiCompatible.js'
 import { sanitizeHistoryForOpenAI } from '../utils/history.js'
 
 const RESPONSES_URL = 'https://api.openai.com/v1/responses'
@@ -49,7 +54,7 @@ const SEARCH_DOCUMENTS_TOOL = {
     strict: true,
 }
 
-// For Ollama models only: OpenAI has a web search of its own. The client runs
+// For local models only: OpenAI has a web search of its own. The client runs
 // these too, through /api/web, so that a turn has one tool loop.
 const WEB_TOOLS = [
     {
@@ -180,10 +185,10 @@ const buildInput = (input, context) => {
     ]
 }
 
-// Same order for Ollama, but the context travels inside the user's message.
+// Same order for a local model, but the context travels inside the user's message.
 // Many local chat templates only honour a system message in first place: later
 // ones are dropped, or rejected outright.
-const buildOllamaMessages = (input, context) => {
+const buildLocalMessages = (input, context) => {
     const { history, tail } = splitTail(input)
     const blocks = buildContext(context)
 
@@ -282,7 +287,7 @@ const buildPayload = ({
 
 // Anything that cannot be done is refused rather than dropped, so a request never
 // quietly does less than was asked, and nothing falls back to OpenAI.
-const streamOllamaChat = async (req, res) => {
+const streamLocalChat = async (req, res) => {
     const {
         provider,
         modelKey,
@@ -299,16 +304,18 @@ const streamOllamaChat = async (req, res) => {
         documentSources,
     } = req.body
 
-    if (!validSelection(provider, modelKey) || previousResponseId) {
-        res.status(400).json({ error: 'Select an available Ollama model.' })
+    const compatible = validCompatibleSelection(provider, modelKey)
+
+    if ((!compatible && !validSelection(provider, modelKey)) || previousResponseId) {
+        res.status(400).json({ error: 'Select an available model.' })
         return
     }
 
     const canSearchWeb = useWebSearch === true
 
     const options = generationOptions(ollamaBudget)
-    if (!options) {
-        res.status(400).json({ error: 'Invalid Ollama token budget. Check Connections.' })
+    if (!options || (compatible && options.num_ctx)) {
+        res.status(400).json({ error: 'Invalid token budget. Check Connections.' })
         return
     }
 
@@ -317,18 +324,20 @@ const streamOllamaChat = async (req, res) => {
         return
     }
 
-    const rounds = readToolMessages(toolMessages)
+    const rounds = compatible
+        ? readCompatibleToolMessages(toolMessages)
+        : readToolMessages(toolMessages)
     if (!rounds) {
         res.status(400).json({ error: 'Invalid tool results. Send the message again.' })
         return
     }
 
-    // Tool-trace items are Responses API shapes that Ollama does not understand.
+    // Tool-trace items are Responses API shapes that these servers do not understand.
     const history = sanitizeHistoryForOpenAI(input).filter((m) =>
         ['user', 'assistant', 'system'].includes(m.role),
     )
     const messagesFor = (canSearch) => [
-        ...buildOllamaMessages(history, {
+        ...buildLocalMessages(history, {
             docContext,
             docName,
             ragContext,
@@ -339,15 +348,23 @@ const streamOllamaChat = async (req, res) => {
         ...rounds,
     ]
     const canSearch = enableDocumentSearch === true
-    const tools = [...(canSearch ? [SEARCH_DOCUMENTS_TOOL] : []), ...(canSearchWeb ? WEB_TOOLS : [])]
-
-    await streamOllama(res, {
+    const offered = [...(canSearch ? [SEARCH_DOCUMENTS_TOOL] : []), ...(canSearchWeb ? WEB_TOOLS : [])]
+    const turn = {
         provider,
         model: modelKey,
         messages: messagesFor(canSearch),
-        options,
         think,
-        tools: tools.length ? tools.map(toOllamaTool) : undefined,
+        tools: offered.length ? offered.map(toPlainTool) : undefined,
+    }
+
+    if (compatible) {
+        await streamCompatible(res, { ...turn, maxTokens: options.num_predict })
+        return
+    }
+
+    await streamOllama(res, {
+        ...turn,
+        options,
         // Documents were already searched once for this question, so a model without
         // tools can still use them. It has no way at all to search the web.
         messagesWithoutTools: canSearchWeb ? null : messagesFor(false),
@@ -377,7 +394,7 @@ const streamChatCompletion = async (req, res) => {
     }
 
     if (provider !== 'openai') {
-        await streamOllamaChat(req, res)
+        await streamLocalChat(req, res)
         return
     }
 

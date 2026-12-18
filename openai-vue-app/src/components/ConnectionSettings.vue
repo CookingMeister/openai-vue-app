@@ -44,8 +44,8 @@ const available = ref([])
 const custom = ref(false)
 const budget = ref({})
 
-const isOllama = computed(() => profile.value !== 'openai')
-const origin = computed(() => providers.value.find((p) => p.id === profile.value)?.origin)
+const isLocal = computed(() => profile.value !== 'openai')
+const server = computed(() => providers.value.find((p) => p.id === profile.value))
 const info = computed(() => available.value.find((m) => m.key === model.value))
 
 const planned = computed(() => info.value?.contextWindow ?? FALLBACK_CONTEXT)
@@ -122,7 +122,7 @@ watch(
         inspectedAt.value = ''
         inspectionError.value = ''
 
-        const saved = isOllama.value && key ? savedBudget(id, key) : null
+        const saved = isLocal.value && key ? savedBudget(id, key) : null
         custom.value = !!saved
         budget.value = saved
             ? { ...saved }
@@ -185,7 +185,7 @@ const testConnection = () =>
 
         testError.value = error
         testResult.value = list
-            ? `Connected · ${list.length} model${list.length === 1 ? '' : 's'} installed`
+            ? `Connected · ${list.length} model${list.length === 1 ? '' : 's'} available`
             : ''
         if (list) available.value = list
     })
@@ -228,7 +228,7 @@ const save = () => {
         profile.value,
         model.value,
         available.value,
-        isOllama.value && custom.value ? budget.value : null,
+        isLocal.value && custom.value ? budget.value : null,
     )
     emit('close')
 }
@@ -242,9 +242,9 @@ const save = () => {
             <option v-for="p in providers" :key="p.id" :value="p.id">{{ p.label }}</option>
         </select>
 
-        <template v-if="isOllama">
+        <template v-if="isLocal">
             <div class="d-flex align-items-center gap-2 my-2">
-                <code class="text-break flex-grow-1">{{ origin }}</code>
+                <code class="text-break flex-grow-1">{{ server?.origin }}</code>
                 <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap check-btn"
                     :aria-busy="testing" @click="testConnection">
                     {{ testIsSlow ? 'Testing…' : 'Test connection' }}
@@ -258,14 +258,14 @@ const save = () => {
         </template>
 
         <label class="form-label mt-3" for="connection-model">Model</label>
-        <input v-if="isOllama" id="connection-model" v-model.trim="model" class="form-control" required
+        <input v-if="isLocal" id="connection-model" v-model.trim="model" class="form-control" required
             list="connection-models" maxlength="256" pattern="\S+"
             placeholder="Type a model tag or test to list models" />
         <select v-else id="connection-model" v-model="model" class="form-select" required>
             <option v-for="m in available" :key="m.key" :value="m.key">{{ m.label }}</option>
         </select>
 
-        <template v-if="isOllama">
+        <template v-if="isLocal">
             <datalist id="connection-models">
                 <option v-for="m in available" :key="m.key" :value="m.key" />
             </datalist>
@@ -323,16 +323,16 @@ const save = () => {
                     Raise max output to {{ suggestedOutput.toLocaleString() }}
                 </button>
 
-                <label class="d-flex gap-2 mt-3">
+                <label v-if="server?.canSetContext" class="d-flex gap-2 mt-3">
                     <input v-model="budget.setContext" type="checkbox" class="form-check-input" />
-                    Request this context size from Ollama
+                    Request this context size from {{ server.server }}
                 </label>
                 <div v-if="budget.setContext" class="form-text">
                     May reload the model and increase memory use on the next chat. Server allocation limit:
                     {{ limits.maxContext.toLocaleString() }} tokens.
                 </div>
                 <div v-else class="form-text">
-                    Context is for history planning only. The output limit is sent to Ollama.
+                    Context is for history planning only. The output limit is sent to {{ server?.server }}.
                 </div>
             </div>
             <div v-else class="form-text">

@@ -107,7 +107,7 @@
                                             </option>
                                         </select>
                                         <button v-if="pendingProvider !== 'openai'" type="button"
-                                            class="btn btn-sm btn-outline-secondary" aria-label="Refresh Ollama models"
+                                            class="btn btn-sm btn-outline-secondary" aria-label="Refresh models"
                                             :disabled="discovering || busy" @click="discoverModels(pendingProvider)">
                                             <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
                                         </button>
@@ -163,7 +163,7 @@
                                     </div>
                                 </template>
 
-                                <template v-if="isOllama && (!thinkingOptions || thinkingOptions.length)">
+                                <template v-if="isLocal && (!thinkingOptions || thinkingOptions.length)">
                                     <div class="model-control-divider"></div>
                                     <div class="model-control-section">
                                         <div class="d-flex align-items-center justify-content-between mb-2">
@@ -193,7 +193,7 @@
 
                                 <div class="model-control-divider"></div>
 
-                                <div v-if="isOllama" class="model-control-section-title text-break">
+                                <div v-if="isLocal" class="model-control-section-title text-break">
                                     Active: <span class="text-none">{{ activeModel?.label }}</span>
                                 </div>
                                 <div class="model-control-footer">
@@ -207,7 +207,7 @@
                                     </div>
                                     <div class="model-stat-card">
                                         <div class="model-stat-content">
-                                            <span class="model-stat-label">{{ isOllama && !ollamaBudget ? 'Reserved' : 'Output' }}</span>
+                                            <span class="model-stat-label">{{ isLocal && !ollamaBudget ? 'Reserved' : 'Output' }}</span>
                                             <span class="model-stat-value">
                                                 {{ formatCompactTokens(activeModel?.defaultMax || 0) }}
                                             </span>
@@ -215,7 +215,7 @@
                                     </div>
                                     <div class="model-stat-card">
                                         <div class="model-stat-content">
-                                            <span class="model-stat-label">{{ isOllama ? 'Thinking' : 'Reasoning' }}</span>
+                                            <span class="model-stat-label">{{ isLocal ? 'Thinking' : 'Reasoning' }}</span>
                                             <span class="model-stat-value">{{ reasoningStat }}</span>
                                         </div>
                                     </div>
@@ -331,7 +331,7 @@
                                                     Max output: {{ msg.stats.outputLimit.toLocaleString() }} tokens.
                                                 </span>
                                             </span>
-                                            <button v-if="isOllama && (msg.stats?.model || msg.failedModel) === activeModel?.id"
+                                            <button v-if="isLocal && (msg.stats?.model || msg.failedModel) === activeModel?.id"
                                                 type="button" class="btn btn-sm btn-outline-secondary ms-1"
                                                 :disabled="busy || discovering" @click="showConnections = true">
                                                 Adjust token budget
@@ -397,7 +397,7 @@
                                                 :disabled="busy" @click="onRetryMessage(msg)">
                                                 <i class="bi bi-arrow-clockwise"></i>
                                             </button>
-                                            <button v-if="isOllama && msg.retryWithoutThinking" type="button"
+                                            <button v-if="isLocal && msg.retryWithoutThinking" type="button"
                                                 class="btn btn-sm btn-outline-secondary" :disabled="busy"
                                                 @click="onRetryMessage(msg, { think: false })">
                                                 Retry without thinking
@@ -508,7 +508,7 @@
                                     <li><hr class="dropdown-divider" /></li>
                                     <li>
                                         <button class="dropdown-item d-flex align-items-center justify-content-between"
-                                            type="button" :disabled="isOllama" :aria-pressed="String(isImageMode)"
+                                            type="button" :disabled="isLocal" :aria-pressed="String(isImageMode)"
                                             @click="togglePromptMode('image')">
                                             <span class="d-flex align-items-center">
                                                 <i class="bi bi-image me-2"></i>
@@ -548,7 +548,7 @@
 
                             <div v-if="activePromptMode" class="mode-pills">
                                 <span class="pill" :data-kind="activePromptMode"
-                                    v-bs-tooltip="isOllama ? 'The model\'s search terms go to Exa' : ''">
+                                    v-bs-tooltip="isLocal ? 'The model\'s search terms go to Exa' : ''">
                                     <span class="pill-icon">
                                         <i :class="isImageMode ? 'bi bi-image' : 'bi bi-globe'"></i>
                                     </span>
@@ -1035,10 +1035,10 @@ const IMAGE_EDIT_PLACEHOLDER = 'Describe the change to this image ...'
 
 const activePromptMode = ref(null)
 
-const isOllama = computed(() => provider.value !== 'openai')
-const providerLabel = computed(
-    () => providers.value.find((p) => p.id === provider.value)?.label || 'Unavailable profile',
-)
+// Answered by a server of the user's own, such as Ollama or Strata.
+const isLocal = computed(() => provider.value !== 'openai')
+const activeProvider = computed(() => providers.value.find((p) => p.id === provider.value))
+const providerLabel = computed(() => activeProvider.value?.label || 'Unavailable profile')
 
 // Images are OpenAI-only, and web search uses a different service for each
 // provider, so neither may carry over to the next one.
@@ -1181,7 +1181,7 @@ const loadedLabel = (m) =>
     m.runtimeContext ? `Loaded · ${m.runtimeContext.toLocaleString()} context` : 'Loaded'
 
 const reasoningStat = computed(() => {
-    if (!isOllama.value) return activeReasoning.value ? reasoningLabel(activeReasoning.value) : '--'
+    if (!isLocal.value) return activeReasoning.value ? reasoningLabel(activeReasoning.value) : '--'
     if (thinkingOptions.value?.length === 0) return 'None'
 
     return activeThinking.value === null ? 'Default' : thinkingLabel(activeThinking.value)
@@ -1194,7 +1194,7 @@ const defaultThinkingLabel = computed(() => {
 })
 
 // Which settings a model takes is only known once it has been inspected. That
-// asks the server, so it waits for a click like every other Ollama request.
+// asks the server, so it waits for a click like every other request to one.
 const checkingThinking = ref(false)
 
 const checkThinking = async () => {
@@ -1212,7 +1212,7 @@ const checkThinking = async () => {
 // Subtitle under the model name. Models without a reasoning parameter show
 // their context window instead, so the line is never blank.
 const modelMetaLine = computed(() => {
-    if (isOllama.value) return providerLabel.value
+    if (isLocal.value) return providerLabel.value
     if (!activeModel.value) return ''
 
     return activeReasoning.value
@@ -1546,7 +1546,7 @@ const isImagePending = (msg) => !!msg.isImage && !msg.imageUrl && !msg.html
 function beginImageEdit(imageInfo) {
     if (!imageInfo) return
 
-    if (isOllama.value) {
+    if (isLocal.value) {
         showToast('Select OpenAI to edit images.', { type: 'warning' })
         return
     }
@@ -1624,7 +1624,7 @@ async function requestImageEdit(instruction, target) {
 // caption, which for a refinement is the subject and the instruction run
 // together. That still produces a picture.
 async function retryImageMessage(botMsg, userMsg) {
-    if (isOllama.value) {
+    if (isLocal.value) {
         showToast('Select OpenAI to retry images.', { type: 'warning' })
         return
     }
@@ -1743,10 +1743,10 @@ const WEB_SEARCH_NOTES = {
 }
 
 const PROVIDER_STAGES = {
-    waiting: 'Waiting for Ollama to respond',
-    connected: 'Ollama connected · waiting for first token',
-    thinking: 'Ollama is thinking',
-    streaming: 'Receiving answer from Ollama',
+    waiting: (server) => `Waiting for ${server} to respond`,
+    connected: (server) => `${server} connected · waiting for first token`,
+    thinking: (server) => `${server} is thinking`,
+    streaming: (server) => `Receiving answer from ${server}`,
 }
 
 // Runs one assistant turn against an existing placeholder bubble. Shared by
@@ -1767,6 +1767,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
     let webSearch = useWebSearch ? 'unused' : null
     let searchable = canSearchDocuments.value
     const sendingStatus = `Sending to ${providerLabel.value}...`
+    const serverName = activeProvider.value?.server ?? providerLabel.value
     status.value = sendingStatus
 
     preparation.value = new AbortController()
@@ -1784,7 +1785,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
     // Planned with the fallback, a long chat would lose its history and searches
     // would seem not to fit. Anything shorter fits either way.
     if (
-        isOllama.value &&
+        isLocal.value &&
         activeModel.value?.contextIsGuess &&
         (useWebSearch || searchable || selected.dropped)
     ) {
@@ -1805,7 +1806,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
 
     // Only a local model's context is small enough for search results to crowd
     // out the rest. Half is kept back for searches the model runs itself.
-    let retrievalRoom = isOllama.value
+    let retrievalRoom = isLocal.value
         ? getRetrievalRoom({
               ...budgetOptions(),
               historyTokens: selected.tokens,
@@ -1817,7 +1818,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         ? 'the size of the context is not known. Set a custom token budget in Connections.'
         : 'no room left in the context. Raise it in Connections or start a new chat.'
 
-    if (useWebSearch && isOllama.value && !signal.aborted) {
+    if (useWebSearch && isLocal.value && !signal.aborted) {
         retrievalRoom -= WEB_SEARCH_OVERHEAD
 
         if (retrievalRoom < MIN_WEB_SEARCH_TOKENS) {
@@ -1877,7 +1878,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         }
     }
 
-    if (useWebSearch && isOllama.value) {
+    if (useWebSearch && isLocal.value) {
         const web = createWebTools({
             citations: turnCitations,
             userText: apiInput
@@ -1918,10 +1919,10 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
             // over an empty index just invites a wasted round trip.
             enableDocumentSearch: searchable,
             onProviderStatus: (stage) => {
-                status.value = PROVIDER_STAGES[stage] || sendingStatus
+                status.value = PROVIDER_STAGES[stage]?.(serverName) ?? sendingStatus
             },
             signal,
-            // Ollama gets the model's thinking and calls back with the results, so
+            // A local model gets its thinking and calls back with the results, so
             // they take up room as well.
             onToolRound: ({ thinking = '', content, tool_calls: calls }) => {
                 retrievalRoom -= estimateTokens(`${thinking} ${content} ${JSON.stringify(calls)}`)
@@ -1991,7 +1992,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         await persistCurrentConversation()
 
         // The model is loaded now, so its real context can be read.
-        if (isOllama.value) checkRunning(selection.provider)
+        if (isLocal.value) checkRunning(selection.provider)
 
         // Fire-and-forget: the title is cosmetic and its model call should not
         // hold up the next message.
