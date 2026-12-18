@@ -4186,6 +4186,12 @@ pre[class*="language-"] {
     font-size: 0.875em;
 }
 
+/* Darker than other inline code, to keep the link colour readable. */
+.message-content a code:not(pre code) {
+    background-color: var(--bg-primary);
+    color: inherit;
+}
+
 /* Code Block Header & Lang Label */
 .pre-header {
     background-color: var(--bg-primary);

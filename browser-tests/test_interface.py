@@ -1,0 +1,255 @@
+"""Dialogs, pop-ups, spacing and colours."""
+
+import re
+
+from support import WATCH_STATUS, add_document, fake_embeddings, fake_openai, openai_answer
+
+RED = 'rgb(240, 117, 128)'
+PANEL = 'rgb(31, 41, 55)'
+BORDER = 'rgb(75, 85, 99)'
+
+STYLE = """
+(element) => {
+    const style = getComputedStyle(element)
+    return [style.color, style.backgroundColor, style.borderTopWidth]
+}
+"""
+
+
+def style(chat, selector):
+    return chat.page.locator(selector).first.evaluate(STYLE)
+
+
+def contrast(one, other):
+    """The WCAG contrast ratio of two CSS colours."""
+
+    def luminance(colour):
+        parts = [int(part) / 255 for part in re.findall(r'\d+', colour)[:3]]
+        linear = [p / 12.92 if p <= 0.03928 else ((p + 0.055) / 1.055) ** 2.4 for p in parts]
+        return sum(weight * p for weight, p in zip((0.2126, 0.7152, 0.0722), linear))
+
+    darker, lighter = sorted((luminance(one), luminance(other)))
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+# --- Dialogs ---
+
+
+def test_escape_closes_only_the_top_dialog(open_chat):
+    chat = open_chat()
+    fake_embeddings(chat)
+    add_document(chat)
+    chat.page.locator('[aria-label="RAG Settings"]').click()
+    chat.page.locator('#ragSettingsModal .bi-trash').click()
+    chat.page.wait_for_selector('#confirmModal')
+    chat.close_dialog()
+    assert chat.page.locator('#confirmModal').count() == 0
+    assert chat.page.locator('#ragSettingsModal').count() == 1
+
+
+def test_dialogs_start_on_the_first_field_and_confirmations_on_cancel(open_chat):
+    chat = open_chat('ok:1')
+
+    def focused():
+        chat.page.wait_for_timeout(250)
+        return chat.page.evaluate(
+            '() => document.activeElement.id || document.activeElement.textContent.trim()'
+        )
+
+    for dialog, field in (('RAG Settings', 'ragTopK'), ('Connections', 'connection-profile')):
+        chat.page.locator(f'[aria-label="{dialog}"]').first.click()
+        assert focused() == field
+        chat.close_dialog()
+
+    fake_embeddings(chat)
+    add_document(chat)
+    chat.page.locator('.action-control-btn').click()
+    chat.page.get_by_role('button', name='Delete all embeddings').click()
+    assert focused() == 'Cancel'
+    chat.page.keyboard.press('Enter')
+    chat.page.wait_for_timeout(250)
+    assert chat.page.locator('#confirmModal').count() == 0
+    assert '1/1' in chat.page.locator('#docStatus').inner_text(), 'Enter deleted them'
+
+
+def test_delete_button_is_outlined(open_chat):
+    chat = open_chat('ok:1')
+    chat.ask_and_wait('hello there')
+    chat.page.locator('.bot-message').last.hover()
+    chat.page.locator('.bot-message .bi-trash').last.click()
+    chat.page.mouse.move(5, 890)
+    chat.page.wait_for_timeout(500)
+    assert style(chat, '#confirmModal .btn-danger') == [RED, PANEL, '1px']
+
+
+# --- Pop-ups ---
+
+
+def test_popups_are_outlined_readable_and_can_be_closed(open_chat):
+    chat = open_chat('ok:1')
+    chat.page.evaluate("""
+        async () => {
+            const { useToasts } = await import('/src/composables/useToasts.js')
+            for (const type of ['success', 'warning', 'info', 'error']) {
+                useToasts().showToast(`A message of type ${type}`, { type, autohide: false })
+            }
+        }
+    """)
+    popups = chat.page.locator('.toast')
+    popups.nth(3).wait_for()
+    chat.page.wait_for_timeout(300)
+
+    colours = set()
+    for i in range(4):
+        colour, background, border = popups.nth(i).evaluate(STYLE)
+        assert (background, border) == (PANEL, '1px')
+        assert contrast(colour, background) >= 4.5
+        colours.add(colour)
+    assert len(colours) == 4 and RED in colours
+
+    chat.page.locator('.toast .btn-close').first.click()
+    chat.page.wait_for_timeout(200)
+    assert popups.count() == 3
+
+
+# --- Model menu ---
+
+
+def test_model_menu_is_lined_up_and_spaced(open_chat):
+    chat = open_chat('ok:1')
+    chat.open_model_menu()
+    menu = chat.page.locator('.model-control-menu')
+    button = chat.page.locator('.model-control-connections')
+
+    def box(selector):
+        return chat.page.locator(selector).first.bounding_box()
+
+    def gap(above, below):
+        return below['y'] - above['y'] - above['height']
+
+    heading = menu.get_by_text('Models', exact=True).bounding_box()
+    provider, note = box('#provider'), box('.model-control-note')
+    connections = button.bounding_box()
+    others = ('.model-control-section-title', '.model-option', '.model-stat-card')
+
+    assert gap(box('.model-control-title'), box('.model-control-meta')) >= 4
+    assert gap(provider, note) >= 5
+    assert gap(note, connections) >= 8
+    assert gap(connections, heading) >= 20
+    left = [item['x'] for item in (provider, note, connections, heading, *map(box, others))]
+    assert max(left) - min(left) < 0.1, left
+    assert left[0] - menu.bounding_box()['x'] >= 12
+    assert menu.evaluate('(menu) => menu.scrollHeight <= menu.clientHeight')
+    assert button.evaluate('(b) => getComputedStyle(b).borderTopColor') == BORDER
+
+    button.click()
+    chat.page.locator('#connectionsModal').wait_for()
+    assert not menu.is_visible()
+
+
+# --- Answers ---
+
+
+def test_links_are_readable(open_chat):
+    chat = open_chat()
+    text = 'See the [guide](https://example.com/a) and [`ref`](https://example.com/b).'
+    fake_openai(chat, openai_answer(text))
+    chat.ask_and_wait('hello there')
+    links = chat.page.locator('.bot-message a')
+    code = links.locator('code')
+
+    def colour(element):
+        return element.evaluate('(element) => getComputedStyle(element).color')
+
+    normal = colour(links.first)
+    assert contrast(normal, PANEL) >= 4.5
+    assert colour(code) == normal, 'code in a link does not look like one'
+    background = code.evaluate('(element) => getComputedStyle(element).backgroundColor')
+    assert contrast(normal, background) >= 4.5
+
+    links.first.hover()
+    assert colour(links.first) != normal
+    assert contrast(colour(links.first), PANEL) >= 4.5
+
+
+def test_progress_is_shown_only_in_the_footer(open_chat):
+    chat = open_chat('slow:1')
+    chat.page.evaluate(WATCH_STATUS)
+    chat.ask('hello there')
+    waiting = chat.page.locator('.bot-message.streaming .message-content', has=dots(chat))
+    assert waiting.inner_text().strip() == ''
+    chat.wait()
+    assert 'Ollama is thinking' in chat.status_history()
+    assert chat.page.locator('#statusText').get_attribute('role') == 'status'
+
+
+def dots(chat):
+    return chat.page.locator('.typing-dots')
+
+
+def test_stats_panel_stays_inside_the_chat(open_chat):
+    chat = open_chat('ok:1')
+    stats = chat.page.locator('.stats-popover')
+
+    def open_stats():
+        chat.page.locator('.bot-message').last.hover()
+        chat.page.locator('[data-stats-trigger]').last.click()
+        chat.page.wait_for_timeout(200)
+        text = stats.inner_text()
+        for expected in (
+            'Prompt tokens / sec',
+            '400.0',
+            '30.0',
+            'Time to first text',
+            'Model load',
+        ):
+            assert expected in text
+        inner, outer = stats.bounding_box(), chat.page.locator('#chatContainer').bounding_box()
+        assert inner['x'] >= outer['x'] and inner['y'] >= outer['y']
+        assert inner['y'] + inner['height'] <= outer['y'] + outer['height']
+
+    chat.ask_and_wait('hello there')
+    open_stats()
+    chat.load()
+    chat.open_saved()
+    open_stats()
+
+    for i in range(6):
+        chat.ask_and_wait(f'more {i}')
+    open_stats()
+    assert chat.page.locator('.stats-popover.below').count() == 0, 'should open upwards here'
+
+    chat.page.mouse.click(900, 20)
+    chat.page.set_viewport_size({'width': 1000, 'height': 480})
+    chat.page.wait_for_timeout(300)
+    open_stats()
+
+
+def test_failed_answer_has_stats_too(open_chat):
+    chat = open_chat('empty:1')
+    chat.ask_and_wait('hello there')
+    assert chat.page.locator('[data-stats-trigger]').count() == 1
+
+
+def test_stats_tooltip_does_not_cover_the_panel(open_chat):
+    chat = open_chat('ok:1')
+    chat.ask_and_wait('hello there')
+    trigger = chat.page.locator('[data-stats-trigger]').last
+    tooltip = chat.page.locator('.tooltip.show')
+
+    chat.page.locator('.bot-message').last.hover()
+    trigger.hover()
+    tooltip.wait_for()
+    trigger.click()
+    chat.page.wait_for_timeout(400)
+    box = trigger.bounding_box()
+    chat.page.mouse.move(box['x'] + 3, box['y'] + 3)
+    chat.page.wait_for_timeout(400)
+    assert chat.page.locator('.stats-popover').count() == 1
+    assert tooltip.count() == 0
+
+    trigger.click()
+    chat.page.mouse.move(900, 500)
+    chat.page.wait_for_timeout(300)
+    trigger.hover()
+    tooltip.wait_for()

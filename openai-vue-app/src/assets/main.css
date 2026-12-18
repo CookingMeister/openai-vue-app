@@ -37,6 +37,12 @@
     /* The same red for Bootstrap's own classes, such as .text-danger. */
     --bs-danger: var(--text-danger);
     --bs-danger-rgb: 240, 117, 128;
+    /* Bootstrap's link blue is too dark to read here. It uses the plain values
+       for .btn-link and the rgb ones for links. */
+    --bs-link-color: var(--text-info);
+    --bs-link-color-rgb: 127, 171, 245;
+    --bs-link-hover-color: #a9c7f9;
+    --bs-link-hover-color-rgb: 169, 199, 249;
 
     /* Highlight, shape, sizing, stacking and spacing tokens. */
     --bg-highlight: rgba(99, 102, 241, 0.35);
