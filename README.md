@@ -31,7 +31,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 ### Documents and retrieval
 
 - Attach a file as plain context: `.txt`, `.md`, `.log`, `.htm(l)`, `.pdf`, `.docx`, and common source-code extensions
-- Or embed files into a browser-side vector store and let the model search them. Embeddings use `text-embedding-3-small`; the index lives in IndexedDB and is never uploaded
+- Or embed files into a browser-side vector store and let the model search them. Embeddings are made by Ollama on the machine running the server; the index lives in IndexedDB and is never uploaded
 - The model can call a `search_documents` tool mid-answer. The tool is *declared* on the server but *executed* in the browser, because that is where the index is — the call is streamed back, the client runs the search and returns the result on a follow-up request
 - Answers cite the chunks they used, with source file and similarity score
 
@@ -54,7 +54,8 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 ## Requirements
 
 - A supported, security-patched Node.js release. Tested with Node.js `26.13.1` and npm `11.20.0`; keep your development and deployment runtimes up to date rather than relying only on package engine minimums.
-- An OpenAI API key for cloud features, or an Ollama server for text chat, document search and titles.
+- An OpenAI API key for cloud features, or an Ollama server for text chat and titles.
+- Ollama on the same machine for document search, with either provider.
 
 ## Setup
 
@@ -110,7 +111,19 @@ Max output covers both thinking and answer tokens. Retrying without thinking kee
 
 The backend caps explicit `num_ctx` requests at 32,768 tokens by default. Set `OLLAMA_MAX_CONTEXT` in `server/.env` (4,096–1,048,576) and restart to change that ceiling. This does not increase the model's actual capacity or remove the app's history cap. Web search and image generation are OpenAI-only. Plain text file context works with either provider.
 
-**Document search** works with Ollama models too. It is off until you choose **Search my documents** in the **+** menu, because the index uses OpenAI embeddings: each question, and each search the model runs, is sent to OpenAI to be embedded, and that needs an OpenAI key. The model is also told the names of the files you have ticked in RAG Settings, so it can search for "this file" without asking which one. Passages and names go only to Ollama. A model that cannot call tools still gets the passages that match your question; it just cannot search again in its own words. Results are limited to what fits in the model's context, so a 4,096-token context leaves room for only a few passages.
+### Document search
+
+Documents are embedded by `embeddinggemma-2:270m` on this machine's Ollama (`OLLAMA_LOCAL_URL`), whichever provider answers the chat. Pull it once; it is about 300 MB:
+
+```bash
+ollama pull embeddinggemma-2:270m
+```
+
+It runs on the CPU, so it takes no GPU memory from the chat model. A question takes well under a second once the model is loaded; indexing is slower, at roughly a second per 500-token chunk on an older 4-core desktop.
+
+The model is told the names of the files ticked in RAG Settings, so it can search for "this file" without asking which one. Those names and the passages that match go to the provider you are chatting with. A model that cannot call tools still gets the passages that match your question; it just cannot search again in its own words. With Ollama, results are limited to what fits in the model's context, so a 4,096-token context leaves room for only a few passages.
+
+Files indexed with another embedding model are not searched until you click **Re-index** at the bottom of the page. The stored text is used, so the original files are not needed.
 
 ## Scripts
 
@@ -172,7 +185,7 @@ Every route is proxied; none of them accept a model id the registry doesn't know
 | `POST` | `/api/chat` | Streams a response (SSE passthrough), including tool calls |
 | `GET` | `/api/models` | The model registry and defaults, revalidated on every load |
 | `POST` | `/api/title` | Generates a conversation title from the first exchange |
-| `POST` | `/api/embeddings` | Batch-embeds text chunks |
+| `POST` | `/api/embeddings` | Batch-embeds text with the local Ollama (`kind`: `query` or `document`) |
 | `POST` | `/api/image/generate-image` | Generates an image |
 | `POST` | `/api/image/edit-image` | Refines one from a text instruction (multipart, in-memory, 25 MB cap) |
 
@@ -190,7 +203,7 @@ RAG defaults (chunk size, overlap, top-k, similarity floor, token budget) are in
 
 Conversations, generated images and document embeddings all live in your browser's IndexedDB (`PLBChatDB` and `embeddingsDB`) — there is no database on the server and no user accounts. The server holds the API key, forwards requests, and stores nothing.
 
-Chat history, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Image and embedding requests go to OpenAI, including your question when document search is on. Clearing site data deletes the local history irreversibly.
+Chat history, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Image requests go to OpenAI. Embedding happens on the machine running the server, but the passages that match a question, and the names of the files searched, go to the provider answering it. Clearing site data deletes the local history irreversibly.
 
 ## Notes and limits
 

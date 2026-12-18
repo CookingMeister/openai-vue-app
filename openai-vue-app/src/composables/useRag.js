@@ -4,36 +4,43 @@ import {
     saveEmbeddings,
     getAllEmbeddings,
     getEmbeddedSources,
+    getSourcesEmbeddedBy,
     deleteEmbeddingsForSource,
     clearAllEmbeddings,
 } from '@/utils/embeddingsDb.js'
 import { chunkTextByTokens, sliceByTokenEstimate, estimateTokens, cosineSim } from '@/composables/useTokens.js'
 
-// Retrieval-augmented generation. Embedding requests go through the server, but
-// the index itself stays in the browser: the documents are the user's, and
-// nothing about them needs to leave the machine except the text being embedded.
+// Retrieval-augmented generation. The server has Ollama on the same machine embed
+// the text, and the index itself stays in the browser: the documents are the
+// user's, and only passages that match a question go to the chat model.
 
 const RAG_SETTINGS_KEY = 'chatApp.ragSettings'
 const ENABLED_SOURCES_KEY = 'chatApp.enabledRagSources'
-const OLLAMA_SEARCH_KEY = 'chatApp.ollamaDocumentSearch'
+
+// Must match the server's embeddingService.js. Vectors from another model are
+// useless next to these, so each chunk records what made it, and files indexed
+// by anything else are left out of searches until they are indexed again.
+const EMBEDDING_MODEL = 'embeddinggemma-2:270m'
 
 // Saved overrides win over these presets, which means editing a preset does
 // nothing for anyone who has ever opened the RAG settings modal --
 // submitting it persists the whole object, so every field becomes an
 // "override" whether the user changed it or not. Bump this whenever the
 // presets change so stale overrides are discarded on next load.
-export const RAG_PRESET_VERSION = 2
+export const RAG_PRESET_VERSION = 3
 
 export const DEFAULT_RAG_SETTINGS = {
     budgetTokens: 8000,
     minSnippetTokens: 250,
     topK: 6,
-    minSim: 0.33,
+    minSim: 0.6, // specific to the embedding model, see contextInstructions.js
     chunkingTokens: 500,
     overlapTokens: 64,
 }
 
-const EMBED_BATCH_SIZE = 32
+// Small, because the model runs on the CPU: progress moves every few seconds,
+// and a question asked meanwhile does not wait long for its turn.
+const EMBED_BATCH_SIZE = 8
 
 // A tool-round result is paid for on top of the context already sent, so it is
 // capped below the pre-injection budget.
@@ -63,6 +70,7 @@ export const normalizeRagSettings = (raw = {}) => ({
 const settings = reactive({ ...DEFAULT_RAG_SETTINGS })
 const sources = ref([]) // every embedded source name
 const enabledSources = ref([]) // the subset the user has ticked
+const outdatedSources = ref([]) // indexed by another model, so not searchable
 const docContext = ref('')
 const docName = ref('')
 const busy = ref(false)
@@ -70,17 +78,6 @@ const progress = ref('')
 // What the last retrieval actually cost, so the context budget can account for
 // RAG without guessing.
 const lastResolvedRagTokens = ref(0)
-// Searching embeds the question, and that goes to OpenAI. A chat with a local
-// model sends nothing there otherwise, so it has to be switched on.
-const searchWithOllama = ref(false)
-
-const readSearchWithOllama = () => {
-    try {
-        return localStorage.getItem(OLLAMA_SEARCH_KEY) === 'true'
-    } catch {
-        return false
-    }
-}
 
 const loadStoredSettings = () => {
     try {
@@ -89,6 +86,11 @@ const loadStoredSettings = () => {
         // A stored blob written under a different preset version is discarded
         // wholesale rather than merged: its fields are indistinguishable from
         // deliberate overrides.
+        // Version 2 is the exception: only the similarity scale changed with it.
+        if (raw?.version === 2) {
+            return normalizeRagSettings({ ...raw.settings, minSim: DEFAULT_RAG_SETTINGS.minSim })
+        }
+
         if (!raw || raw.version !== RAG_PRESET_VERSION) return { ...DEFAULT_RAG_SETTINGS }
 
         return normalizeRagSettings(raw.settings || {})
@@ -127,11 +129,12 @@ const readStoredEnabledSources = () => {
 
 // --- embeddings API ---
 
-const fetchEmbeddings = async (texts) => {
+// A question and a passage are embedded differently, which is what `kind` says.
+const fetchEmbeddings = async (texts, { kind, title }) => {
     const res = await fetch('/api/embeddings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ input: texts }),
+        body: JSON.stringify({ input: texts, kind, title }),
     })
 
     if (!res.ok) {
@@ -139,7 +142,11 @@ const fetchEmbeddings = async (texts) => {
         throw new Error(body?.error || `Embeddings request failed (${res.status})`)
     }
 
-    const { embeddings } = await res.json()
+    const { model, embeddings } = await res.json()
+
+    if (model !== EMBEDDING_MODEL) {
+        throw new Error('The server uses a different embedding model. Reload the page.')
+    }
 
     if (!Array.isArray(embeddings) || embeddings.length !== texts.length) {
         throw new Error('Embeddings response did not match the request')
@@ -151,14 +158,19 @@ const fetchEmbeddings = async (texts) => {
 export const useRag = () => {
     const hasEmbeddings = computed(() => sources.value.length > 0)
 
-    const hasEnabledSources = computed(
-        () => hasEmbeddings.value && enabledSources.value.length > 0,
+    const searchableSources = computed(() =>
+        enabledSources.value.filter((name) => !outdatedSources.value.includes(name)),
     )
+
+    const canSearchDocuments = computed(() => searchableSources.value.length > 0)
 
     // A source list that no longer matches what is in the store leaves stale
     // names ticked; reconcile rather than trusting localStorage.
     const refreshSources = async () => {
+        const current = new Set(await getSourcesEmbeddedBy(EMBEDDING_MODEL))
+
         sources.value = await getEmbeddedSources()
+        outdatedSources.value = sources.value.filter((name) => !current.has(name))
 
         const stored = readStoredEnabledSources()
         const available = new Set(sources.value)
@@ -174,23 +186,12 @@ export const useRag = () => {
 
     const init = async () => {
         Object.assign(settings, loadStoredSettings())
-        searchWithOllama.value = readSearchWithOllama()
         await refreshSources()
     }
 
     const updateSettings = (partial) => {
         Object.assign(settings, normalizeRagSettings({ ...settings, ...partial }))
         persistSettings()
-    }
-
-    const setSearchWithOllama = (on) => {
-        searchWithOllama.value = on
-
-        try {
-            localStorage.setItem(OLLAMA_SEARCH_KEY, String(on))
-        } catch (err) {
-            console.warn('Failed to save the document search setting:', err)
-        }
     }
 
     const setEnabledSources = (names) => {
@@ -207,6 +208,50 @@ export const useRag = () => {
 
     // --- indexing ---
 
+    // Replaces everything stored for a source, once all of it has been embedded:
+    // a failure halfway leaves the old index as it was.
+    const indexChunks = async (chunks, sourceName) => {
+        const stored = []
+
+        for (let start = 0; start < chunks.length; start += EMBED_BATCH_SIZE) {
+            const batch = chunks.slice(start, start + EMBED_BATCH_SIZE)
+
+            progress.value = `Embedding ${sourceName}: ${start + 1}-${start + batch.length} of ${chunks.length}...`
+
+            const vectors = await fetchEmbeddings(
+                batch.map((c) => c.text),
+                { kind: 'document', title: sourceName },
+            )
+
+            stored.push(
+                ...batch.map((chunk, j) => ({
+                    // Deterministic id, so re-embedding a file replaces its
+                    // chunks instead of accumulating duplicates.
+                    id: `${sourceName}::${start + j}`,
+                    embedding: vectors[j],
+                    text: chunk.text,
+                    tokens: chunk.tokens,
+                    metadata: {
+                        source: sourceName,
+                        model: EMBEDDING_MODEL,
+                        chunkIndex: start + j,
+                        totalChunks: chunks.length,
+                        createdAt: new Date().toISOString(),
+                    },
+                })),
+            )
+        }
+
+        // Old chunks first: a shorter re-embed of the same file would
+        // otherwise leave the tail of the previous run orphaned in the
+        // index, still matching searches.
+        await deleteEmbeddingsForSource(sourceName)
+        await saveEmbeddings(stored)
+        await refreshSources()
+
+        return stored.length
+    }
+
     const embedText = async (text, sourceName) => {
         if (!text?.trim()) throw new Error(`No text content to embed from ${sourceName}`)
 
@@ -220,47 +265,34 @@ export const useRag = () => {
                 throw new Error('No chunks generated (the text may be empty after extraction).')
             }
 
-            const stored = []
-
-            for (let start = 0; start < chunks.length; start += EMBED_BATCH_SIZE) {
-                const batch = chunks.slice(start, start + EMBED_BATCH_SIZE)
-
-                progress.value = `Embedding ${start + 1}-${start + batch.length} of ${chunks.length}...`
-
-                const vectors = await fetchEmbeddings(batch.map((c) => c.text))
-
-                stored.push(
-                    ...batch.map((chunk, j) => ({
-                        // Deterministic id, so re-embedding a file replaces its
-                        // chunks instead of accumulating duplicates.
-                        id: `${sourceName}::${start + j}`,
-                        embedding: vectors[j],
-                        text: chunk.text,
-                        tokens: chunk.tokens,
-                        metadata: {
-                            source: sourceName,
-                            chunkIndex: start + j,
-                            totalChunks: chunks.length,
-                            createdAt: new Date().toISOString(),
-                        },
-                    })),
-                )
-            }
-
-            // Old chunks first: a shorter re-embed of the same file would
-            // otherwise leave the tail of the previous run orphaned in the
-            // index, still matching searches.
-            await deleteEmbeddingsForSource(sourceName)
-            await saveEmbeddings(stored)
-            await refreshSources()
+            const count = await indexChunks(chunks, sourceName)
 
             // Newly added sources are searched by default.
             if (!enabledSources.value.includes(sourceName)) {
                 setEnabledSources([...enabledSources.value, sourceName])
             }
 
-            progress.value = `Embedded ${stored.length} chunks from ${sourceName}`
-            return stored.length
+            return count
+        } finally {
+            busy.value = false
+        }
+    }
+
+    // The text of every chunk is stored beside its vector, so changing model
+    // does not need the original files.
+    const reindexOutdated = async () => {
+        const names = [...outdatedSources.value]
+        busy.value = true
+
+        try {
+            for (const name of names) {
+                const chunks = await getAllEmbeddings({ sources: [name] })
+                chunks.sort((a, b) => a.metadata.chunkIndex - b.metadata.chunkIndex)
+
+                await indexChunks(chunks, name)
+            }
+
+            return names.length
         } finally {
             busy.value = false
         }
@@ -297,7 +329,7 @@ export const useRag = () => {
             minSim = settings.minSim,
             budgetTokens = settings.budgetTokens,
             minSnippetTokens = settings.minSnippetTokens,
-            sources: requestedSources = enabledSources.value,
+            sources: requestedSources = searchableSources.value,
             maxChunksPerSource = 2,
             // Citations the model already has from this turn. Numbering carries
             // on from them, so [1] never means two different passages.
@@ -321,7 +353,7 @@ export const useRag = () => {
             ? Math.max(maxChunksPerSource, Math.floor(topK / requestedSources.length))
             : maxChunksPerSource
 
-        const [queryEmbedding] = await fetchEmbeddings([query])
+        const [queryEmbedding] = await fetchEmbeddings([query], { kind: 'query' })
 
         // Score into a compact {row, similarity} list. Copying every stored
         // record just to hang a score off it allocates one object per chunk per
@@ -423,7 +455,7 @@ export const useRag = () => {
     // forever or gives up when it should retry.
     const resolveSearchableSources = (requested) => {
         const available = sources.value
-        const enabled = enabledSources.value
+        const enabled = searchableSources.value
 
         if (!available.length) return { reason: 'none-embedded', available, sources: [] }
         if (!enabled.length) return { reason: 'all-disabled', available, sources: [] }
@@ -538,21 +570,22 @@ export const useRag = () => {
         settings,
         sources,
         enabledSources,
+        outdatedSources,
+        searchableSources,
         docContext,
         docName,
         busy,
         progress,
         lastResolvedRagTokens,
-        searchWithOllama,
-        setSearchWithOllama,
         hasEmbeddings,
-        hasEnabledSources,
+        canSearchDocuments,
         init,
         refreshSources,
         updateSettings,
         setEnabledSources,
         toggleSource,
         embedText,
+        reindexOutdated,
         removeSource,
         clearEmbeddings,
         setDocContext,

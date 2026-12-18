@@ -512,21 +512,9 @@
                                         </button>
                                     </li>
                                     <li>
-                                        <button class="dropdown-item" type="button"
+                                        <button class="dropdown-item" type="button" :disabled="ragBusy"
                                             @click="embedFileInput?.click()">
                                             <i class="bi bi-file-earmark-arrow-up me-2"></i>Add files for embeddings
-                                        </button>
-                                    </li>
-                                    <li v-if="isOllama">
-                                        <button class="dropdown-item d-flex align-items-center justify-content-between"
-                                            type="button" :disabled="!hasEnabledSources"
-                                            :aria-pressed="String(searchWithOllama)"
-                                            @click="setSearchWithOllama(!searchWithOllama)">
-                                            <span>
-                                                <i class="bi bi-search me-2"></i>Search my documents
-                                                <small class="d-block ms-4">Sends each question to OpenAI to be embedded</small>
-                                            </span>
-                                            <i v-if="searchWithOllama" class="bi bi-check2 websearch-check"></i>
                                         </button>
                                     </li>
                                     <li><hr class="dropdown-divider" /></li>
@@ -665,9 +653,13 @@
                         </span>
                         <span v-if="hasEmbeddings">
                             <i class="bi bi-database"></i>
-                            {{ enabledSources.length }}/{{ ragSources.length }} embedded<template
-                                v-if="isOllama"> · search {{ canSearchDocuments ? 'on' : 'off' }}</template>
+                            {{ searchableSources.length }}/{{ ragSources.length }} embedded
                         </span>
+                        <button v-if="outdatedSources.length" type="button" class="btn btn-link btn-sm p-0 ms-2"
+                            :disabled="ragBusy" v-bs-tooltip="'Indexed with the previous embedding model, so not searched yet'"
+                            @click="onReindex">
+                            Re-index {{ outdatedSources.length }}
+                        </button>
                     </small>
                     <small id="messageCount" style="color: var(--text-muted)">{{ messages.length }} messages</small>
                 </div>
@@ -739,7 +731,7 @@
                     <label for="ragMinSim" class="form-label">Min Similarity</label>
                     <input type="number" class="form-control" id="ragMinSim" min="0" max="1" step="0.01"
                         v-model.number="ragDraft.minSim" />
-                    <div class="form-text">Cosine threshold 0 &rarr; 1.</div>
+                    <div class="form-text">0 &rarr; 1. Good matches score above 0.6.</div>
                 </div>
                 <div class="col-6">
                     <label for="ragChunkTokens" class="form-label">Chunk Size (tokens)</label>
@@ -771,12 +763,13 @@
                         <legend class="form-label">Embedded Sources to Include</legend>
                         <div class="border rounded p-2 embedding-sources-list">
                             <div v-for="src in ragSources" :key="src"
-                                class="form-check d-flex align-items-center justify-content-between">
+                                class="form-check ps-0 d-flex align-items-center justify-content-between">
                                 <span class="d-flex align-items-center gap-2">
-                                    <input class="form-check-input mt-0" type="checkbox" :id="'src-' + src"
+                                    <input class="form-check-input mt-0 ms-0" type="checkbox" :id="'src-' + src"
                                         :checked="enabledSources.includes(src)"
                                         @change="toggleSource(src)" />
                                     <label class="form-check-label" :for="'src-' + src">{{ src }}</label>
+                                    <small v-if="outdatedSources.includes(src)" class="text-warning">needs re-indexing</small>
                                 </span>
                                 <button type="button" class="btn btn-sm btn-link text-danger p-0 px-1"
                                     v-bs-tooltip="'Remove embeddings for this file'"
@@ -787,7 +780,7 @@
                         </div>
                     </fieldset>
                     <div class="form-text mt-1">
-                        Using {{ enabledSources.length }} of {{ ragSources.length }} embedded files.
+                        Using {{ searchableSources.length }} of {{ ragSources.length }} embedded files.
                     </div>
                 </div>
                 <p v-else class="col-12 form-text mb-0">
@@ -942,14 +935,15 @@ const {
     busy: ragBusy,
     progress: ragProgress,
     lastResolvedRagTokens,
-    searchWithOllama,
-    setSearchWithOllama,
     hasEmbeddings,
-    hasEnabledSources,
+    outdatedSources,
+    searchableSources,
+    canSearchDocuments,
     init: initRag,
     updateSettings: updateRagSettings,
     toggleSource,
     embedText,
+    reindexOutdated,
     removeSource,
     clearEmbeddings,
     setDocContext,
@@ -1020,10 +1014,6 @@ const activePromptMode = ref(null)
 const isOllama = computed(() => provider.value !== 'openai')
 const providerLabel = computed(
     () => providers.value.find((p) => p.id === provider.value)?.label || 'Unavailable profile',
-)
-
-const canSearchDocuments = computed(
-    () => hasEnabledSources.value && (!isOllama.value || searchWithOllama.value),
 )
 
 // Web search and images are OpenAI-only, so their state may not carry over to
@@ -1808,7 +1798,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
             docContext: docContext.value,
             docName: docName.value,
             ragContext,
-            documentSources: searchable ? enabledSources.value : [],
+            documentSources: searchable ? searchableSources.value : [],
             // Only offered when there is something to search; advertising it
             // over an empty index just invites a wasted round trip.
             enableDocumentSearch: searchable,
@@ -2218,6 +2208,19 @@ async function onPickEmbedFiles(event) {
             status.value = `Failed to embed ${name}: ${err.message}`
             showToast(`Failed to embed ${name}: ${err.message}`, { type: 'error' })
         }
+    }
+}
+
+async function onReindex() {
+    try {
+        const count = await reindexOutdated()
+        const message = `Re-indexed ${count} file${count === 1 ? '' : 's'}`
+
+        status.value = message
+        showToast(message, { type: 'success' })
+    } catch (err) {
+        status.value = `Re-indexing stopped: ${err.message}`
+        showToast(status.value, { type: 'error' })
     }
 }
 

@@ -11,6 +11,8 @@ const DISCOVERY_TIMEOUT_MS = 8000
 const RUNNING_TIMEOUT_MS = 3000
 const TITLE_TIMEOUT_MS = 60000
 const TITLE_MAX_TOKENS = 64
+const EMBED_TIMEOUT_MS = 180000
+const EMBED_CONTEXT = 8192
 
 // Ollama sends nothing at all, headers included, until the first token exists.
 // Loading a model, waiting behind another request and reading a long prompt all
@@ -107,6 +109,7 @@ const request = async (provider, path, body, signal) => {
         const error = new OllamaError(
             `Ollama returned HTTP ${response.status}. Check the model tag and Ollama logs.`,
         )
+        error.status = response.status
         error.toolsUnsupported =
             response.status === 400 && /does not support.*\btools\b/i.test(reason)
         throw error
@@ -299,6 +302,21 @@ export const readToolMessages = (messages = []) => {
     }
 
     return rounds
+}
+
+// --- Embeddings ---
+
+// Always on this machine, and on its CPU: the model is small enough for that,
+// and on the GPU it would compete with the chat model for memory.
+export const embed = async (model, input) => {
+    const response = await request(
+        'local',
+        'embed',
+        { model, input, options: { num_gpu: 0, num_ctx: EMBED_CONTEXT } },
+        AbortSignal.timeout(EMBED_TIMEOUT_MS),
+    )
+
+    return (await response.json()).embeddings
 }
 
 // --- Streaming ---

@@ -1,80 +1,67 @@
-import axios from 'axios'
+import { embed } from './ollama.js'
 
-const EMBEDDINGS_URL = 'https://api.openai.com/v1/embeddings'
+// Embeddings are made on this machine, whichever provider answers the chat, so
+// the documents and the questions asked about them are not sent anywhere for it.
+//
+// The client keeps the same name in useRag.js, because vectors from different
+// models cannot be compared. The prompts below belong to this model too.
+export const EMBEDDING_MODEL = 'embeddinggemma-2:270m'
 
-export const EMBEDDING_MODEL = 'text-embedding-3-small'
+// The model was trained with these prompts and ranks worse without them.
+const PROMPTS = {
+    query: (text) => `task: search result | query: ${text}`,
+    document: (text, title) => `title: ${title || 'none'} | text: ${text}`,
+}
 
-// How many chunks the client may embed in one request. The model's own cap is
-// higher, but a batch of 32 keeps each request small enough to retry cheaply
-// and matches the client's batching.
 const MAX_BATCH = 64
 
+const describeFailure = (err) => {
+    if (err.status === 404) {
+        return `Document search needs the embedding model. Run: ollama pull ${EMBEDDING_MODEL}`
+    }
+    if (err.status) return `Ollama could not embed the text (HTTP ${err.status}). Check its logs.`
+    if (err.name === 'TimeoutError') return 'Ollama took too long to embed the text.'
+
+    return 'Cannot reach Ollama on this machine, which document search needs.'
+}
+
 const createEmbeddings = async (req, res) => {
-    const { input } = req.body || {}
+    const { input, kind, title = '' } = req.body || {}
 
-    const texts = Array.isArray(input) ? input : input ? [input] : []
-
-    if (!texts.length) {
-        res.status(400).json({ error: 'input must be a non-empty string or array of strings' })
+    if (!Array.isArray(input) || !input.length || input.length > MAX_BATCH) {
+        res.status(400).json({ error: `input must be an array of 1 to ${MAX_BATCH} strings` })
         return
     }
 
-    if (texts.length > MAX_BATCH) {
-        res.status(400).json({ error: `input may not exceed ${MAX_BATCH} items per request` })
-        return
-    }
-
-    if (texts.some((t) => typeof t !== 'string' || !t.trim())) {
+    if (input.some((t) => typeof t !== 'string' || !t.trim())) {
         res.status(400).json({ error: 'every input item must be a non-empty string' })
         return
     }
 
-    if (!process.env.OPENAI_API_KEY) {
-        res.status(500).json({ error: 'OPENAI_API_KEY is not configured' })
+    if (!Object.hasOwn(PROMPTS, kind) || typeof title !== 'string') {
+        res.status(400).json({ error: 'kind must be "query" or "document"' })
         return
     }
 
-    const response = await axios.post(
-        EMBEDDINGS_URL,
-        { model: EMBEDDING_MODEL, input: texts },
-        {
-            headers: {
-                Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-                'Content-Type': 'application/json',
-            },
-            validateStatus: () => true,
-            // A 64-chunk batch of prose is comfortably past the default cap.
-            maxBodyLength: Infinity,
-            maxContentLength: Infinity,
-        },
-    )
+    const name = title.replace(/\s+/g, ' ').trim()
 
-    if (response.status >= 400) {
-        res.status(response.status).json({
-            error: response.data?.error?.message || `Embeddings request failed (${response.status})`,
-        })
-        return
+    try {
+        const embeddings = await embed(
+            EMBEDDING_MODEL,
+            input.map((text) => PROMPTS[kind](text, name)),
+        )
+
+        // The client pairs these with its chunks by position.
+        if (!Array.isArray(embeddings) || embeddings.length !== input.length) {
+            res.status(502).json({ error: 'Unexpected embeddings response from Ollama' })
+            return
+        }
+
+        res.json({ model: EMBEDDING_MODEL, embeddings })
+    } catch (err) {
+        console.warn('[Embeddings]', err.message)
+        res.status(502).json({ error: describeFailure(err) })
     }
-
-    const data = response.data?.data
-
-    if (!Array.isArray(data)) {
-        res.status(502).json({ error: 'Unexpected embeddings response' })
-        return
-    }
-
-    // Returned in request order by the API, but sort by index anyway -- the
-    // client pairs these positionally with its chunks, so a reordering would
-    // silently attach every vector to the wrong text.
-    const embeddings = [...data]
-        .sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
-        .map((d) => d.embedding)
-
-    res.json({
-        model: EMBEDDING_MODEL,
-        embeddings,
-        usage: response.data?.usage || null,
-    })
 }
 
-export default { createEmbeddings, EMBEDDING_MODEL, MAX_BATCH }
+export default { createEmbeddings }
