@@ -114,6 +114,16 @@ const cleanSourceNames = (sources) =>
         .slice(0, MAX_SOURCE_NAMES)
         .map((name) => name.replace(/\s+/g, ' ').trim().slice(0, MAX_SOURCE_NAME_LENGTH))
 
+const describeUploaded = ({ docContext = '', docName = '' }) =>
+    docContext.trim()
+        ? `### Uploaded Document (Background Context):
+**File:** ${docName || 'Document'}
+
+${docContext}
+
+`
+        : ''
+
 // What this turn adds to the request: how to search the web, which documents can
 // be searched, how to use the text supplied, then that text. Often empty.
 const buildContext = ({
@@ -123,6 +133,7 @@ const buildContext = ({
     documentSources = [],
     canSearch = false,
     canSearchWeb = false,
+    documentIsApart = false,
 }) => {
     const names = cleanSourceNames(documentSources)
     const sources = [
@@ -134,16 +145,7 @@ const buildContext = ({
 
     if (!hasDoc && !hasRag) return sources
 
-    let content = ''
-
-    if (hasDoc) {
-        content += `### Uploaded Document (Background Context):
-**File:** ${docName || 'Document'}
-
-${docContext}
-
-`
-    }
+    let content = documentIsApart ? '' : describeUploaded({ docContext, docName })
 
     if (hasRag) {
         content += `### Retrieved Snippets (Ranked by Relevance, from Vector Database):
@@ -188,15 +190,22 @@ const buildInput = (input, context) => {
 // Same order for a local model, but the context travels inside the user's message.
 // Many local chat templates only honour a system message in first place: later
 // ones are dropped, or rejected outright.
+//
+// An uploaded file goes into that system message instead. It is the same every
+// turn and can fill most of the context, so a server has to be able to reuse what
+// it has read of it. Ollama reuses a prompt up to the first difference, and Strata
+// keeps the state after the system message. Beside the question, which moves, the
+// whole file would be read again for every message.
 const buildLocalMessages = (input, context) => {
     const { history, tail } = splitTail(input)
-    const blocks = buildContext(context)
+    const blocks = buildContext({ ...context, documentIsApart: true })
 
     const question = blocks.length && tail ? `### User query:\n${tail.content}` : tail?.content
     const content = [...blocks, question].filter(Boolean).join('\n\n')
+    const system = [SYSTEM_PROMPT, describeUploaded(context).trim()].filter(Boolean).join('\n\n')
 
     return [
-        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'system', content: system },
         ...history,
         ...(content ? [{ role: 'user', content }] : []),
     ]

@@ -3,7 +3,17 @@
 import json
 import re
 
-from support import APP_URL, RATES, ROOMY, add_document, fake_embeddings, last_chat, received
+from support import (
+    APP_URL,
+    RATES,
+    ROOMY,
+    add_document,
+    attach_file,
+    fake_embeddings,
+    fake_openai,
+    last_chat,
+    received,
+)
 
 
 def make_pdf(pages, font):
@@ -332,3 +342,32 @@ def test_index_from_an_older_version_is_reindexed_on_request(open_chat):
     chat.load()
     assert '1/1 embedded' in count.inner_text()
     assert reindex.count() == 0
+
+
+def test_short_file_is_sent_whole(open_chat):
+    chat = open_chat('ok:1')
+    attach_file(chat, 'The harbour is closed.')
+    assert chat.page.locator('#docStatus').inner_text().strip() == 'notes.txt'
+    chat.ask_and_wait('hello there')
+    system, question = last_chat()['messages']
+    assert system['content'].endswith('The harbour is closed.')
+    assert 'harbour' not in question['content']
+
+
+def test_file_that_has_no_room_is_reported(open_chat):
+    budget = {'contextWindow': 4096, 'defaultMax': 4000, 'setContext': False}
+    chat = open_chat('ok:1', budget)
+    attach_file(chat, 'The harbour is closed.')
+    assert 'notes.txt (no room for it)' in chat.page.locator('#docStatus').inner_text()
+    chat.ask_and_wait('hello there')
+    assert chat.page.get_by_text('Answering without notes.txt').count() == 1
+    assert 'harbour' not in json.dumps(last_chat()['messages'])
+
+
+def test_openai_gets_the_same_length_of_a_file_whatever_the_model(open_chat):
+    chat = open_chat()
+    sent = fake_openai(chat)
+    attach_file(chat, 'word ' * 100_000)
+    assert 'notes.txt (first 40%)' in chat.page.locator('#docStatus').inner_text()
+    chat.ask_and_wait('hello there')
+    assert len(sent[0]['docContext']) == 200_000

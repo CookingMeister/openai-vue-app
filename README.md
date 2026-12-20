@@ -30,7 +30,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 
 ### Documents and retrieval
 
-- Attach a file as plain context: `.txt`, `.md`, `.log`, `.htm(l)`, `.pdf`, `.docx`, and common source-code extensions
+- Attach a file as plain context: `.txt`, `.md`, `.log`, `.htm(l)`, `.pdf`, `.docx`, and common source-code extensions. It is sent with every question, cut to what the chosen model has room for (see [File context](#file-context))
 - Or embed files into a browser-side vector store and let the model search them. Embeddings are made by Ollama on the machine running the server; the index lives in IndexedDB and is never uploaded
 - The model can call a `search_documents` tool mid-answer. The tool is *declared* on the server but *executed* in the browser, because that is where the index is — the call is streamed back, the client runs the search and returns the result on a follow-up request
 - Answers cite the chunks they used, with source file and similarity score
@@ -99,7 +99,7 @@ Open the model menu, choose a provider to list installed models, then click a mo
 
 **Connections** (plug icon or model menu) lets you switch profiles, type a model tag offline or explicitly test the connection to list models. Opening and saving this panel never probes Ollama. URLs are read-only in the browser: the backend accepts configured profiles, not arbitrary destinations. Ollama uses `/api/tags` for discovery and `/api/chat` for streaming text and titles.
 
-Discovery also checks `/api/ps` for loaded models. Use **Inspect model** in Connections to read a single model's configured context, advertised maximum and thinking capability from `/api/show`. The result is remembered in this browser until you inspect the model again. Load state is a snapshot, shown with the time it was checked. It is read again after every reply, inspection, connection test and menu refresh, but never on startup or on a timer, so a model that Ollama has since unloaded still shows as loaded until the next check. If the context of a model is still unknown when a question needs it, for a search or a long chat, the app loads the model first and reads it then.
+Discovery also checks `/api/ps` for loaded models. Use **Inspect model** in Connections to read a single model's configured context, advertised maximum and thinking capability from `/api/show`. The result is remembered in this browser until you inspect the model again. Load state is a snapshot, shown with the time it was checked. It is read again after every reply, inspection, connection test and menu refresh, but never on startup or on a timer, so a model that Ollama has since unloaded still shows as loaded until the next check. If the context of a model is still unknown when a question needs it, for a search, a long file or a long chat, the app loads the model first and reads it then.
 
 For history planning the app prefers a custom budget, then the loaded runtime context, then an inspected `num_ctx`, then a 4,096-token fallback. The advertised maximum alone never determines the budget. Automatic planning reserves up to 1,024 tokens for output and leaves Ollama's settings alone. Custom budgets are saved in this browser per profile and model. Max output sets `num_predict` for chat. Context affects history planning only unless **Request this context size from Ollama** is checked. That option sends `num_ctx` for chat and titles and may reload the model or increase memory use. Uncheck **Custom token budget** and save to reset.
 
@@ -130,6 +130,17 @@ Strata then appears as a provider in the model menu and in Connections, and work
 - A title never makes Strata switch models. If another model has been loaded in the meantime, the chat keeps its provisional title until a later answer.
 - The waiting times described for Ollama apply here too. A model that takes longer than 285 seconds to load can make the question fail; ask again once it is loaded.
 - Thinking tokens are part of the output count; Strata does not report them separately.
+
+### File context
+
+**Add file as context** keeps the whole file in the browser and cuts it each time a question is sent, so changing the model changes how much goes along. The line under the message box shows the share, such as `report.pdf (first 62%)`.
+
+- **Ollama and Strata:** up to 70% of the context, or 75% of what the reply, the system prompt and a safety margin leave over, whichever is less. With a 262,144-token context that is about 740,000 characters of English prose, and less for code and tables.
+- **OpenAI:** the first 200,000 characters, whatever the model, because the file is billed with every question.
+
+The share is planned with an estimate. Code, tables and other dense text can take up to about a third more tokens than planned.
+
+For a local model the file is part of the system message, so the server can reuse what it has read of it. The first question about a large file can take minutes; later ones mostly read only what is new, unless something else used the server in between. While more than about 50,000 tokens of a file are attached, the chat keeps its provisional title, because asking for one could make Strata drop the file and read it again. To search a file that does not fit, use **Add files for embeddings**.
 
 ### Document search
 

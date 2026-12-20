@@ -26,14 +26,18 @@ const FIRST_WIDE_CODE = 0x2e80
 // the like, where a token covers far fewer characters.
 const ORDINARY_WORD = 12
 
+const isDigitCode = (code) => code >= 0x30 && code <= 0x39
+
 const isSymbolCode = (code) =>
     code < 0x80 &&
-    !((code >= 0x61 && code <= 0x7a) || (code >= 0x41 && code <= 0x5a) || (code >= 0x30 && code <= 0x39))
+    !((code >= 0x61 && code <= 0x7a) || (code >= 0x41 && code <= 0x5a) || isDigitCode(code))
 
 // Measures text in tenths of a token, in one pass over a window of the string:
 // 1.3 tokens per word, and more for what is not made of ordinary words, such as
 // the parts of code and addresses between symbols. Counting words alone took a
-// page of compact JSON or Chinese for a token or two.
+// page of compact JSON or Chinese for a token or two. The figures were set against
+// the Qwen tokenizer: prose comes out up to a fifth high, code and tables up to a
+// quarter low.
 //
 // Whole tenths, so that the measures of two parts add up to exactly that of
 // both joined by whitespace. No copies or strings per word: this runs over every
@@ -58,10 +62,13 @@ export const measureText = (text, end = text.length) => {
                 tenths += 13
             } else if (isSymbolCode(previous) && code !== previous) {
                 // Not for a line of dashes, which is cheap.
-                tenths += 8
+                tenths += 12
                 run = 2
+            } else if (isDigitCode(code)) {
+                // Many models read numbers digit by digit.
+                tenths += 10
             } else if (run > ORDINARY_WORD) {
-                tenths += 4
+                tenths += 6
             }
         }
 
@@ -153,6 +160,28 @@ export const getHistoryTokenBudget = ({
     const cap = Number.isFinite(+historyTokenCap) ? +historyTokenCap : 100000
 
     return Math.max(0, Math.min(cap, Math.floor(available * 0.6)))
+}
+
+// How much of the context an attached file may take.
+const DOCUMENT_SHARE = 0.7
+
+// What is left for an attached file. With a small context the reply and the
+// system prompt take up a lot, so a quarter of the rest is kept for the
+// conversation.
+//
+// History is left out on purpose: the cut then stays the same for a whole chat,
+// and the server can reuse what it has already read of the file.
+export const getDocumentRoom = ({
+    contextWindow,
+    reservedOutput = 0,
+    systemPromptTokens = 0,
+    ratio = 1,
+}) => {
+    const margin = Math.min(CONTEXT_SAFETY_MARGIN, Math.ceil(contextWindow / 10))
+    const free = contextWindow - reservedOutput - systemPromptTokens - margin
+    const room = Math.min(contextWindow * DOCUMENT_SHARE, free * 0.75)
+
+    return Math.max(0, Math.floor(room / Math.max(1, ratio)))
 }
 
 // Below this a search could not return a useful passage.
@@ -502,7 +531,7 @@ const CONTEXT_WRAPPER_TOKENS = 24
 export const estimateContextUsage = ({
     history = [],
     draftPrompt = '',
-    docContext = '',
+    docTokens = 0,
     ragTokens = 0,
     contextWindow = 128000,
     reservedOutput = 0,
@@ -517,7 +546,7 @@ export const estimateContextUsage = ({
             reservedOutput,
             historyTokenCap,
             systemPromptTokens,
-            docTokens: docContext ? estimateTokens(docContext) : 0,
+            docTokens,
             ragTokens,
         },
         ratio,
@@ -528,8 +557,6 @@ export const estimateContextUsage = ({
     const draftTokens = draft
         ? estimateMessageTokensWithOverhead({ role: 'user', content: draft }, ratio)
         : 0
-
-    const docTokens = docContext ? estimateTokens(docContext) : 0
 
     let wrapperTokens = 0
     if (docTokens > 0) wrapperTokens += CONTEXT_WRAPPER_TOKENS

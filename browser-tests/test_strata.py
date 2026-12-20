@@ -2,7 +2,7 @@
 
 import pytest
 
-from support import WATCH_STATUS, received, set_strata_state
+from support import WATCH_STATUS, attach_file, received, set_strata_state
 
 MODEL = 'strata-model'
 SECOND = 'second-model'
@@ -89,6 +89,46 @@ def test_web_search_loads_a_model_of_unknown_context_first(open_chat):
         assert 'Searched the web' in chat.page.locator('.web-search-note').inner_text()
     finally:
         set_strata_state('')
+
+
+def test_file_is_cut_to_the_context_of_the_chosen_model(open_strata):
+    chat = open_strata()
+    chat.open_model_menu()
+    chat.page.get_by_label('Refresh models').click()
+    chat.page.locator('.model-option', has_text=SECOND).wait_for()
+    chat.page.locator('.model-control-btn').click()
+    attach_file(chat, 'word ' * 200_000)
+    titles = len(received('STRATA-TITLE'))
+
+    def words_sent():
+        return last_request()['messages'][0]['content'].count('word ')
+
+    # 1.3 tokens a word, and 70% of each context.
+    status = chat.page.locator('#docStatus')
+    assert 'notes.txt (first 70%)' in status.inner_text()
+    chat.ask_and_wait('hello there')
+    assert words_sent() == pytest.approx(262144 * 0.7 / 1.3, rel=0.01)
+
+    # A title would make the server read the file again.
+    chat.page.wait_for_timeout(300)
+    assert len(received('STRATA-TITLE')) == titles
+
+    # The context of the other one is only known once it is loaded.
+    loads = len(received('STRATA-LOAD'))
+    chat.open_model_menu()
+    chat.page.locator('.model-option', has_text=SECOND).click()
+    assert '%' not in status.inner_text()
+    chat.ask_and_wait('and now?')
+    assert [load['model'] for load in received('STRATA-LOAD')[loads:]] == [SECOND]
+    assert words_sent() == pytest.approx(131072 * 0.7 / 1.3, rel=0.01)
+    assert 'notes.txt (first 35%)' in status.inner_text()
+
+    chat.page.locator('.action-control-btn').click()
+    chat.page.get_by_text('Delete file context').click()
+    chat.ask_and_wait('thank you')
+    chat.page.wait_for_timeout(300)
+    assert len(received('STRATA-TITLE')) == titles + 1
+    assert chat.saved()[0]['title'] == 'Strata title'
 
 
 def test_answer_thinking_statistics_and_title(open_strata):

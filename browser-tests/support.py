@@ -202,6 +202,14 @@ def add_document(chat, text=RATES, name='rates.txt', mime_type='text/plain'):
     chat.page.locator('#docStatus', has_text='1/1 embedded').wait_for()
 
 
+def attach_file(chat, text, name='notes.txt'):
+    """As context, which is sent along with every question."""
+    chat.page.locator('input[type=file]:not([multiple])').set_input_files(
+        {'name': name, 'mimeType': 'text/plain', 'buffer': text.encode()}
+    )
+    chat.page.locator('#docStatus', has_text=name).wait_for()
+
+
 # --- The fake services ---
 
 
