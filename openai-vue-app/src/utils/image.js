@@ -18,15 +18,15 @@ export const base64ToBlob = (b64, mime = IMAGE_MIME) => {
     return new Blob([bytes], { type: mime })
 }
 
-// Turn a prompt (or any alt text) into something Windows will accept as a
+// Turn a prompt (or any other text) into something Windows will accept as a
 // file name.
-export const toImageFileName = (name, ext = IMAGE_FORMAT) => {
+export const toFileName = (name, ext, fallback) => {
     const base =
         String(name || '')
             .replace(/[\\/:*?"<>|]+/g, ' ') // illegal on Windows
             .replace(/\s+/g, '-')
             .replace(/^[-.]+|[-.]+$/g, '')
-            .slice(0, 60) || 'image'
+            .slice(0, 60) || fallback
 
     return `${base}.${ext}`
 }

@@ -48,6 +48,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 ### Conversations
 
 - Saved to IndexedDB as a message tree and listed in the sidebar; titles are generated automatically from the first exchange on the selected path
+- Export a chat as a Markdown file from its menu in the sidebar or the button at the top right: the branch on screen, with the model and the sources of each answer. Pictures are named, not included
 - Rename, delete, and switch between them without a round trip
 - A failed turn is saved with its error and whatever text arrived. The error is shown and copied, but never sent to the model
 
