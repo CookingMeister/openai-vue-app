@@ -1,5 +1,11 @@
 import { closedSignal } from '../utils/closedSignal.js'
-import { ProviderError, newCallId, readLines, streamAnswer } from './localStream.js'
+import {
+    FIRST_DATA_TIMEOUT_MS,
+    ProviderError,
+    newCallId,
+    readLines,
+    streamAnswer,
+} from './localStream.js'
 
 // Client for servers that speak OpenAI's chat completions API, such as Strata:
 // discovery, streaming chat and titles. They are not used through the same code
@@ -32,6 +38,10 @@ export const isCompatible = (provider) => !!findProfile(provider)
 // What the user can do something about, recognised by the server's own wording.
 // Anything else it says stays out of the answer.
 const explainReason = ({ label }, reason) => {
+    // Strata's "loading <model>: <cause>". First, as the cause can be any of the others.
+    if (/"loading [^"]+: /.test(reason)) {
+        return `${label} could not load this model. Check its logs, or choose another model.`
+    }
     if (/prompt is too long|context (size|length|window)/i.test(reason)) {
         return `This chat is too long for the context ${label} was started with. Start a new chat, or attach less.`
     }
@@ -89,8 +99,9 @@ export const validCompatibleSelection = (provider, model) =>
 // The client's words for thinking: false is off, and a level goes by its name.
 const toThinkingValue = (effort) => (effort === 'off' || effort === 'none' ? false : effort)
 
-// Strata describes the loaded model under `meta`. With an administrator's key it
-// also lists models it could load instead, without one.
+// Strata describes the loaded model under `meta`, without a context until loading
+// has finished. With an administrator's key it also lists the models it could load
+// instead, which have no `meta`.
 const listModels = async (profile, signal) => {
     const response = await request(profile, 'models', undefined, signal)
     const { data } = await response.json()
@@ -104,7 +115,7 @@ const listModels = async (profile, signal) => {
 
             return {
                 id,
-                loaded: !!meta,
+                loaded: !!contextSize(meta?.n_ctx),
                 context: contextSize(meta?.n_ctx),
                 details: {
                     configuredContext: contextSize(meta?.n_ctx),
@@ -117,18 +128,23 @@ const listModels = async (profile, signal) => {
         })
 }
 
-// Switching models takes a while and affects everyone using the server, so only
-// the loaded one is offered, unless the server does not say which that is.
-const offered = (models) => {
+// Whether the server says that this model would have to be loaded first. One that
+// describes none of its models says nothing about it.
+const needsLoading = (models, model) => !model.loaded && models.some((m) => m.loaded)
+
+// What is known about the loaded model, which is all the server describes.
+const describeLoaded = (models) => {
     const loaded = models.filter((m) => m.loaded)
-    return loaded.length ? loaded : models
+
+    return {
+        running: loaded.map(({ id, context }) => ({ name: id, contextWindow: context })),
+        details: Object.fromEntries(loaded.map(({ id, details }) => [id, details])),
+    }
 }
 
-const runningIn = (models) =>
-    models.filter((m) => m.loaded).map(({ id, context }) => ({ name: id, contextWindow: context }))
-
-// Runs one request of the Connections dialog or the model menu.
-const answerWith = async (req, res, describe) => {
+// Runs one request of the Connections dialog or the model menu. `prepare` is for
+// what has to happen before the models are listed.
+const answerWith = async (req, res, describe, prepare) => {
     const profile = findProfile(req.params.provider)
 
     if (!profile) {
@@ -137,10 +153,10 @@ const answerWith = async (req, res, describe) => {
     }
 
     try {
-        const signal = AbortSignal.any([
-            closedSignal(res),
-            AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
-        ])
+        const closed = closedSignal(res)
+        await prepare?.(profile, closed)
+
+        const signal = AbortSignal.any([closed, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS)])
         const answer = describe(await listModels(profile, signal), profile)
 
         res.setHeader('Cache-Control', 'no-store')
@@ -150,7 +166,8 @@ const answerWith = async (req, res, describe) => {
             err instanceof ProviderError
                 ? err.message
                 : `Cannot list models. Check the ${profile.label} server and URL.`
-        res.status(502).json({ error })
+        // Lets the client offer to load the model.
+        res.status(502).json({ error, ...(err.needsLoading ? { needsLoading: true } : {}) })
     }
 }
 
@@ -158,33 +175,51 @@ const answerWith = async (req, res, describe) => {
 // rather than left for an inspection.
 export const discoverCompatible = (req, res) =>
     answerWith(req, res, (models) => ({
-        models: offered(models).map((m) => m.id),
-        running: runningIn(models),
-        details: Object.fromEntries(
-            models.filter((m) => m.loaded).map(({ id, details }) => [id, details]),
-        ),
+        models: models.map((m) => m.id),
+        ...describeLoaded(models),
     }))
 
-// Also answers a request to load a model: the server has done that by itself.
-export const readCompatibleRunning = (req, res) =>
-    answerWith(req, res, (models) => ({ running: runningIn(models) }))
+export const readCompatibleRunning = (req, res) => answerWith(req, res, describeLoaded)
+
+// Loads a model ahead of a question, to find out its context. A question is what
+// makes the server load one, so this asks for the shortest possible answer.
+export const loadCompatible = (req, res) =>
+    answerWith(req, res, describeLoaded, async (profile, closed) => {
+        const response = await ask(
+            profile,
+            {
+                model: req.body?.model,
+                messages: [{ role: 'user', content: 'Hi' }],
+                think: false,
+                maxTokens: 1,
+                stream: false,
+            },
+            AbortSignal.any([closed, AbortSignal.timeout(FIRST_DATA_TIMEOUT_MS)]),
+        )
+        await response.json()
+    })
 
 export const inspectCompatible = (req, res) =>
     answerWith(req, res, (models, { label }) => {
         const model = models.find((m) => m.id === req.body?.model)
         if (!model) throw new ProviderError(`${label} does not have this model.`)
+        if (needsLoading(models, model)) {
+            const error = new ProviderError(
+                `${label} only describes a model that is loaded, and this one is not.`,
+            )
+            throw Object.assign(error, { needsLoading: true })
+        }
         return model.details
     })
 
-// Strata answers with whatever is loaded when it does not know a model, loads
-// another one when it does, and ignores a thinking level it does not have. All of
-// that without a word, so it is checked first. The check does not wait in the queue.
-const checkSelection = async (profile, { model, think }, signal) => {
-    const models = offered(
-        await listModels(
-            profile,
-            AbortSignal.any([signal, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS)]),
-        ),
+// Strata answers with whatever is loaded when it does not know a model, and ignores
+// a thinking level it does not have. Both without a word, so they are checked first.
+// The levels of a model that is not loaded are unknown and cannot be checked. The
+// check does not wait in the queue.
+const checkSelection = async (profile, { model, think, onlyIfLoaded }, signal) => {
+    const models = await listModels(
+        profile,
+        AbortSignal.any([signal, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS)]),
     )
     const found = models.find((m) => m.id === model)
 
@@ -192,6 +227,10 @@ const checkSelection = async (profile, { model, think }, signal) => {
         throw new ProviderError(
             `${profile.label} no longer offers ${model}. Choose a model again in the model menu.`,
         )
+    }
+
+    if (onlyIfLoaded && needsLoading(models, found)) {
+        throw new ProviderError(`${model} is no longer loaded.`)
     }
 
     const levels = found.details.thinkingValues
@@ -211,8 +250,10 @@ const thinkingOptions = (think) => {
     return { reasoning_effort: think || 'none' }
 }
 
-const ask = async (profile, { model, think, maxTokens, ...body }, signal) => {
-    await checkSelection(profile, { model, think }, signal)
+// Naming a model that is not loaded makes the server load it, in place of the one
+// that everyone else is using.
+const ask = async (profile, { model, think, maxTokens, onlyIfLoaded, ...body }, signal) => {
+    await checkSelection(profile, { model, think, onlyIfLoaded }, signal)
 
     return request(
         profile,
@@ -225,7 +266,15 @@ const ask = async (profile, { model, think, maxTokens, ...body }, signal) => {
 export const compatibleTitle = async (provider, model, messages) => {
     const response = await ask(
         findProfile(provider),
-        { model, messages, think: false, maxTokens: TITLE_MAX_TOKENS, stream: false },
+        {
+            model,
+            messages,
+            think: false,
+            maxTokens: TITLE_MAX_TOKENS,
+            stream: false,
+            // Not worth switching models for, if someone has in the meantime.
+            onlyIfLoaded: true,
+        },
         AbortSignal.timeout(TITLE_TIMEOUT_MS),
     )
 

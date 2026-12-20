@@ -152,26 +152,40 @@ const chat = async (body, res, json) => {
 
 // --- Strata ---
 
-// Behaves like the real one: it answers for any model name, sends comments while it
-// is busy, and sends a tool call in pieces.
+// Behaves like the real one: it answers for any model name, switches to another model
+// when a request names it, sends comments while it is busy, and sends a tool call in
+// pieces.
 const STRATA_KEY = 'test-key'
 const STRATA_MODEL = 'strata-model'
+const STRATA_CONTEXTS = { [STRATA_MODEL]: 262144, 'second-model': 131072 }
 let strataState = ''
+let strataLoaded = STRATA_MODEL
 
 const strataModels = (body, res, json, req) => {
     if (strataState === 'locked' || req.headers.authorization !== `Bearer ${STRATA_KEY}`) {
         return json({ error: { message: 'missing or wrong API key', type: 'invalid_api_key' } }, 401)
     }
 
-    const loaded = strataState === 'other model' ? 'another-model' : STRATA_MODEL
-    const meta = { n_ctx: 262144, n_ctx_train: 1048576, reasoning_effort: ['off', 'low', 'xhigh'] }
-    return json({ data: [{ id: loaded, meta }, { id: 'not-loaded' }] })
+    const efforts = strataLoaded === STRATA_MODEL ? ['off', 'low', 'xhigh'] : ['off', 'high']
+    const meta = {
+        n_ctx: STRATA_CONTEXTS[strataLoaded],
+        n_ctx_train: 1048576,
+        reasoning_effort: efforts,
+    }
+    if (strataState === 'other model') return json({ data: [{ id: 'another-model', meta }] })
+
+    const others = Object.keys(STRATA_CONTEXTS).filter((id) => id !== strataLoaded)
+    return json({ data: [{ id: strataLoaded, meta }, ...others.map((id) => ({ id }))] })
 }
 
 const strataChat = async (body, res, json, req) => {
     if (req.headers.authorization !== `Bearer ${STRATA_KEY}`) return json({}, 401)
+    if (body.model !== strataLoaded && STRATA_CONTEXTS[body.model]) {
+        await sleep(300)
+        strataLoaded = body.model
+    }
     if (!body.stream) {
-        record('STRATA-TITLE', body)
+        record(body.max_tokens === 1 ? 'STRATA-LOAD' : 'STRATA-TITLE', body)
         return json({ choices: [{ message: { content: 'Strata title' } }] })
     }
     record('STRATA', body)
@@ -297,6 +311,7 @@ const routes = {
     // Only for the tests.
     '/strata-state': ({ state }, res, json) => {
         strataState = state
+        strataLoaded = STRATA_MODEL
         json({})
     },
     // Only for the tests: what Ollama does to a model left idle.

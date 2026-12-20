@@ -5,6 +5,7 @@ import pytest
 from support import WATCH_STATUS, received, set_strata_state
 
 MODEL = 'strata-model'
+SECOND = 'second-model'
 
 
 @pytest.fixture
@@ -24,8 +25,8 @@ def test_model_context_and_thinking_levels_are_known_at_once(open_chat):
     option = chat.page.locator('.model-option', has_text=MODEL)
     option.wait_for()
     names = chat.page.locator('.model-option').all_inner_texts()
-    assert len(names) == 1, 'offers a model that would have to be loaded first'
-    assert '262,144 context' in names[0]
+    assert len(names) == 2
+    assert '262,144 context' in names[0] and 'Loaded' not in names[1]
     option.click()
 
     # The same after a reload, without asking the server again.
@@ -35,6 +36,59 @@ def test_model_context_and_thinking_levels_are_known_at_once(open_chat):
         assert [chip.strip() for chip in chips] == ['Default', 'Off', 'Low', 'X High']
         assert '262.1k' in chat.page.locator('.model-control-footer').inner_text()
         chat.load()
+
+
+def test_switching_models_learns_about_the_new_one(open_strata):
+    chat = open_strata()
+    chat.open_model_menu()
+    chat.page.get_by_label('Refresh models').click()
+    chat.page.locator('.model-option', has_text=SECOND).click()
+    assert chat.page.locator('.context-widget-text').inner_text().endswith('/ ?')
+    chat.ask_and_wait('hello there')
+    assert last_request()['model'] == SECOND
+
+    chat.open_model_menu()
+    chips = chat.page.locator('.reasoning-chip').all_inner_texts()
+    assert [chip.strip() for chip in chips] == ['Default', 'Off', 'High']
+    assert '131.1k' in chat.page.locator('.model-control-footer').inner_text()
+    assert '131,072 context' in chat.page.locator('.model-option', has_text=SECOND).inner_text()
+    assert 'Loaded' not in chat.page.locator('.model-option', has_text=MODEL).inner_text()
+
+
+def test_inspecting_offers_to_load_the_model(open_chat):
+    chat = open_chat(SECOND, provider='strata')
+    try:
+        loads = len(received('STRATA-LOAD'))
+        chat.open_connections()
+        dialog = chat.page.locator('#connectionsModal')
+        assert 'Context not known yet' in dialog.inner_text()
+        chat.page.get_by_text('Inspect model').click()
+        load = chat.page.get_by_role('button', name='Load model')
+        load.wait_for()
+        assert len(received('STRATA-LOAD')) == loads, 'loaded without being asked to'
+
+        load.click()
+        chat.page.get_by_text('Inspected at').wait_for()
+        assert [request['model'] for request in received('STRATA-LOAD')[loads:]] == [SECOND]
+        text = dialog.inner_text()
+        assert 'Plan for 131,072 tokens' in text and 'Off, High' in text
+        assert load.count() == 0
+        chat.close_dialog()
+        assert '131.1k' in chat.page.locator('.context-widget-text').inner_text()
+    finally:
+        set_strata_state('')
+
+
+def test_web_search_loads_a_model_of_unknown_context_first(open_chat):
+    chat = open_chat(SECOND, provider='strata')
+    try:
+        loads = len(received('STRATA-LOAD'))
+        chat.switch_on('Web Search')
+        chat.ask_and_wait('What is new?')
+        assert [load['model'] for load in received('STRATA-LOAD')[loads:]] == [SECOND]
+        assert 'Searched the web' in chat.page.locator('.web-search-note').inner_text()
+    finally:
+        set_strata_state('')
 
 
 def test_answer_thinking_statistics_and_title(open_strata):
@@ -127,7 +181,7 @@ def test_connections_offers_only_what_strata_allows(open_chat):
     chat.open_connections()
     chat.page.select_option('#connection-profile', 'strata')
     chat.page.get_by_text('Test connection').click()
-    chat.page.get_by_text('1 model available').wait_for()
+    chat.page.get_by_text('2 models available').wait_for()
     chat.page.fill('#connection-model', MODEL)
     chat.page.get_by_text('Custom token budget').click()
     dialog = chat.page.locator('#connectionsModal')

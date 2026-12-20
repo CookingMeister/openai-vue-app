@@ -26,6 +26,7 @@ const {
     cloudModels,
     listModels,
     inspectModel,
+    loadModel,
     checkRunning,
     savedBudget,
     applyConnection,
@@ -73,6 +74,8 @@ const inspecting = ref(false)
 const inspectIsSlow = ref(false)
 const inspectedAt = ref('')
 const inspectionError = ref('')
+const needsLoading = ref(false)
+const loading = ref(false)
 
 const loadState = computed(() => {
     const { loaded, checkedAt, runtimeContext } = info.value || {}
@@ -121,6 +124,7 @@ watch(
     ([id, key]) => {
         inspectedAt.value = ''
         inspectionError.value = ''
+        needsLoading.value = false
 
         const saved = isLocal.value && key ? savedBudget(id, key) : null
         custom.value = !!saved
@@ -190,18 +194,26 @@ const testConnection = () =>
         if (list) available.value = list
     })
 
-const inspect = () =>
+// With `load`, the server loads the model first. Only for servers that cannot
+// describe it otherwise, and only when asked to, as it replaces the loaded one.
+const inspect = (load = false) =>
     runCheck(inspecting, inspectIsSlow, async (id) => {
         const key = model.value
+        loading.value = load
         let details = null
         let running = null
         let error = ''
+        let unloaded = false
 
         try {
+            if (load) await loadModel(id, key, controller.signal)
             details = await inspectModel(id, key, controller.signal)
             running = await checkRunning(id, controller.signal)
         } catch (err) {
             error = err.message
+            unloaded = !!err.needsLoading
+        } finally {
+            loading.value = false
         }
 
         if (id !== profile.value) return
@@ -218,6 +230,7 @@ const inspect = () =>
         if (key !== model.value) return
 
         inspectionError.value = error
+        needsLoading.value = unloaded
         if (details) inspectedAt.value = new Date().toLocaleTimeString()
     })
 
@@ -272,14 +285,25 @@ const save = () => {
 
             <div class="d-flex align-items-center gap-2 mt-2">
                 <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap check-btn"
-                    :disabled="!model" :aria-busy="inspecting" aria-controls="inspection-result" @click="inspect">
-                    {{ inspectIsSlow ? 'Inspecting…' : 'Inspect model' }}
+                    :disabled="!model" :aria-busy="inspecting" aria-controls="inspection-result" @click="inspect()">
+                    {{ loading ? 'Loading…' : inspectIsSlow ? 'Inspecting…' : 'Inspect model' }}
                 </button>
                 <small v-if="loadState">{{ loadState }}</small>
             </div>
 
             <div id="inspection-result" aria-live="polite">
-                <div v-if="inspectionError" class="alert alert-danger small mt-2 mb-0" role="alert">
+                <div v-if="needsLoading" class="alert alert-warning small mt-2 mb-0">
+                    <strong>{{ inspectionError }}</strong>
+                    <p class="mt-1 mb-3">
+                        Loading it takes a while and replaces the loaded model for everyone using the
+                        server.
+                    </p>
+                    <button type="button" class="btn btn-sm btn-primary check-btn" :disabled="inspecting"
+                        @click="inspect(true)">
+                        {{ loading ? 'Loading…' : 'Load model' }}
+                    </button>
+                </div>
+                <div v-else-if="inspectionError" class="alert alert-danger small mt-2 mb-0" role="alert">
                     {{ inspectionError }}
                 </div>
                 <section v-else-if="info?.details" class="inspection-card rounded p-3 mt-2 small">
@@ -336,7 +360,12 @@ const save = () => {
                 </div>
             </div>
             <div v-else class="form-text">
-                Plan for {{ planned.toLocaleString() }} tokens ({{ plannedSource }}). Keep server defaults.
+                <template v-if="plannedSource === 'fallback'">
+                    Context not known yet. It is read when the model is loaded or inspected.
+                </template>
+                <template v-else>
+                    Plan for {{ planned.toLocaleString() }} tokens ({{ plannedSource }}). Keep server defaults.
+                </template>
             </div>
         </template>
 

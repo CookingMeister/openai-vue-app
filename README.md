@@ -124,8 +124,8 @@ The key stays on the server: the browser never receives it, and it is never logg
 
 Strata then appears as a provider in the model menu and in Connections, and works like Ollama with these differences:
 
-- Context and thinking levels are read together with the model list, so there is nothing to inspect first. The context is fixed when Strata starts and cannot be requested from here; a custom budget still limits the history and the output.
-- Only the loaded model is offered. Loading another takes a while and interrupts everyone using the server.
+- Context and thinking levels of the loaded model are read together with the model list, so there is nothing to inspect first. Those of another model are shown as unknown until it has been loaded once, by a question or with **Inspect model** → **Load model** in Connections, and are then remembered in this browser. The context is fixed when Strata starts and cannot be requested from here; a custom budget still limits the history and the output.
+- Every model the server lists is offered. Asking one that is not loaded makes Strata switch to it, which takes a while and replaces the model for everyone using the server. Strata lists and switches models only for its admin key; with a customer key only the loaded one appears.
 - Before each request the app checks that the server still has the chosen model and thinking level, because Strata silently uses something else if it does not.
 - Thinking tokens are part of the output count; Strata does not report them separately.
 

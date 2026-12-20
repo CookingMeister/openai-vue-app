@@ -4,6 +4,7 @@ import {
     discoverCompatible,
     inspectCompatible,
     isCompatible,
+    loadCompatible,
     readCompatibleRunning,
 } from '../services/openaiCompatible.js'
 
@@ -23,6 +24,6 @@ const handleRunning = forProvider(readCompatibleRunning, readRunning)
 
 const handleInspect = forProvider(inspectCompatible, inspectModel)
 
-const handleLoad = forProvider(readCompatibleRunning, loadModel)
+const handleLoad = forProvider(loadCompatible, loadModel)
 
 export default { handleList, handleDiscover, handleRunning, handleInspect, handleLoad }

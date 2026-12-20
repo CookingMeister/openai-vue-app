@@ -201,7 +201,7 @@
                                         <div class="model-stat-content">
                                             <span class="model-stat-label">Context</span>
                                             <span class="model-stat-value">
-                                                {{ formatCompactTokens(activeModel?.contextWindow || 0) }}
+                                                {{ contextLabel }}
                                             </span>
                                         </div>
                                     </div>
@@ -584,18 +584,18 @@
                         <div class="col-auto d-flex align-items-center gap-2">
                             <div class="context-widget position-relative" :class="contextLevel"
                                 role="button" tabindex="0" aria-label="Context estimate"
-                                v-bs-tooltip="`${formatCompactTokens(contextUsage.plannedTotal)} of ${formatCompactTokens(contextUsage.contextWindow)} tokens`"
+                                v-bs-tooltip="`${formatCompactTokens(contextUsage.plannedTotal)} of ${contextLabel} tokens`"
                                 @click="showContextDetail = !showContextDetail"
                                 @keydown.enter.prevent="showContextDetail = !showContextDetail"
                                 @keydown.space.prevent="showContextDetail = !showContextDetail">
                                 <div class="context-widget-bar">
                                     <div class="context-widget-bar-fill"
-                                        :style="{ width: contextUsage.percent.toFixed(1) + '%' }"></div>
+                                        :style="{ width: (contextIsGuess ? 0 : contextUsage.percent).toFixed(1) + '%' }"></div>
                                 </div>
                                 <div class="context-widget-body">
                                     <span class="context-widget-text">
                                         {{ formatCompactTokens(contextUsage.plannedTotal) }} /
-                                        {{ formatCompactTokens(contextUsage.contextWindow) }}
+                                        {{ contextLabel }}
                                     </span>
                                 </div>
 
@@ -631,12 +631,12 @@
                                         <span>Planned total</span><span>{{ contextUsage.plannedTotal.toLocaleString() }}</span>
                                     </div>
                                     <div class="ui-surface-pop-row">
-                                        <span>Context window</span><span>{{ contextUsage.contextWindow.toLocaleString() }}</span>
+                                        <span>Context window</span><span>{{ contextIsGuess ? 'Unknown until loaded' : contextUsage.contextWindow.toLocaleString() }}</span>
                                     </div>
-                                    <div class="ui-surface-pop-row">
+                                    <div v-if="!contextIsGuess" class="ui-surface-pop-row">
                                         <span>Headroom</span><span>{{ contextUsage.remaining.toLocaleString() }}</span>
                                     </div>
-                                    <template v-if="contextUsage.historyDropped > 0">
+                                    <template v-if="!contextIsGuess && contextUsage.historyDropped > 0">
                                         <div class="ui-surface-pop-divider"></div>
                                         <div class="ui-surface-pop-row muted">
                                             <span>Older msgs not sent</span><span>{{ contextUsage.historyDropped }}</span>
@@ -1203,7 +1203,8 @@ const checkThinking = async () => {
     try {
         await inspectModel(provider.value, currentModelKey.value)
     } catch (err) {
-        showToast(err.message, { type: 'error' })
+        const hint = err.needsLoading ? ' Ask it something, or load it in Connections.' : ''
+        showToast(err.message + hint, { type: hint ? 'warning' : 'error' })
     } finally {
         checkingThinking.value = false
     }
@@ -1220,7 +1221,15 @@ const modelMetaLine = computed(() => {
         : `Context: ${formatCompactTokens(activeModel.value.contextWindow || 0)}`
 })
 
+// The fallback is only for planning. Shown as a number, it would pass for the
+// model's own context.
+const contextIsGuess = computed(() => !!activeModel.value?.contextIsGuess)
+const contextLabel = computed(() =>
+    contextIsGuess.value ? '?' : formatCompactTokens(activeModel.value?.contextWindow || 0),
+)
+
 const contextLevel = computed(() => {
+    if (contextIsGuess.value) return ''
     const pct = contextUsage.value.percent
     return pct >= 90 ? 'danger' : pct >= 70 ? 'warning' : ''
 })
@@ -1790,7 +1799,10 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         (useWebSearch || searchable || selected.dropped)
     ) {
         status.value = 'Loading the model...'
-        await loadModel(selection.provider, selection.modelKey, signal)
+        // A failure is left to the question, which meets the same one and explains it.
+        await loadModel(selection.provider, selection.modelKey, signal).catch((err) => {
+            if (!signal.aborted) console.warn('Failed to load the model:', err)
+        })
         selected = selectHistory()
     }
 
