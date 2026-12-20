@@ -129,6 +129,12 @@ html {
     --bs-alert-border-color: var(--border-danger);
 }
 
+.alert-warning {
+    --bs-alert-color: var(--text-primary);
+    --bs-alert-bg: var(--bg-primary);
+    --bs-alert-border-color: var(--text-warning);
+}
+
 /* Bootstrap fills an empty tick box with white, which stands out more here than
    a ticked one. */
 .form-check-input:not(:checked) {

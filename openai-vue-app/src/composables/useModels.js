@@ -185,39 +185,47 @@ const updateListed = (id, change) => {
     if (id === pendingProvider.value) choices.value = choices.value.map(change)
 }
 
+// Takes in what a server said about its loaded models. Some describe them along
+// with it, which saves an inspection.
+const noteRunning = (id, { running = null, details } = {}) => {
+    for (const [tag, known] of Object.entries(details || {})) detailsStore.set(id, tag, known)
+
+    updateListed(id, (m) =>
+        withRunning({ ...m, details: details?.[m.key] ?? m.details }, id, running),
+    )
+    return running
+}
+
 // Asks which models are loaded. Only called after something that contacted the
 // server anyway, never on startup or on a timer. Resolves with null if unknown.
 const checkRunning = async (id, signal) => {
-    let running = null
+    let answer
 
     try {
         const res = await fetch(`/api/models/${encodeURIComponent(id)}/running`, { signal })
-        if (res.ok) running = (await res.json()).running ?? null
+        if (res.ok) answer = await res.json()
     } catch {
         // Load state is a detail: whatever prompted this has already succeeded.
     }
 
-    updateListed(id, (m) => withRunning(m, id, running))
-    return running
+    return noteRunning(id, answer)
 }
 
-// Loads a model to learn the context it gets. A failure is left to the question
-// that follows, which meets the same one and can explain it.
+// Loads a model to learn the context it gets.
 const loadModel = async (id, tag, signal) => {
-    try {
-        const res = await fetch(`/api/models/${encodeURIComponent(id)}/load`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model: tag }),
-            signal,
-        })
-        if (!res.ok) return
+    const res = await fetch(`/api/models/${encodeURIComponent(id)}/load`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: tag }),
+        signal,
+    })
+    const data = await res.json().catch(() => null)
 
-        const { running } = await res.json()
-        updateListed(id, (m) => withRunning(m, id, running ?? null))
-    } catch (err) {
-        if (!signal?.aborted) console.warn('Failed to load the model:', err)
+    if (!res.ok || !data) {
+        throw new Error(data?.error || `Could not load the model (HTTP ${res.status})`)
     }
+
+    noteRunning(id, data)
 }
 
 const listModels = async (id, signal) => {
@@ -231,14 +239,7 @@ const listModels = async (id, signal) => {
         throw new Error(data?.error || `Could not list models (HTTP ${res.status})`)
     }
 
-    // Some servers describe their models in the list already.
-    for (const [tag, details] of Object.entries(data.details || {})) {
-        detailsStore.set(id, tag, details)
-    }
-
-    updateListed(id, (m) =>
-        withRunning({ ...m, details: data.details?.[m.key] ?? m.details }, id, data.running),
-    )
+    noteRunning(id, data)
     return data.models.map((tag) => toOllamaModel(id, tag, data.running))
 }
 
@@ -253,7 +254,10 @@ const inspectModel = async (id, tag, signal) => {
     const details = await res.json().catch(() => null)
 
     if (!res.ok || !details) {
-        throw new Error(details?.error || `Inspection failed (HTTP ${res.status})`)
+        throw Object.assign(
+            new Error(details?.error || `Inspection failed (HTTP ${res.status})`),
+            { needsLoading: !!details?.needsLoading },
+        )
     }
 
     detailsStore.set(id, tag, details)

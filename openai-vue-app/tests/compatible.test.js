@@ -119,7 +119,7 @@ test('a cut-off round runs no tools, and a stream without an end is a failure', 
 test('a model or thinking level the server would silently replace is refused first', async t => {
     const requests = fakeServer(t, [delta({ content: 'Hi' }), delta({}, 'stop')])
 
-    assert.match((await ask({ modelKey: 'other' })).last.error, /no longer offers other/)
+    assert.match((await ask({ modelKey: 'missing' })).last.error, /no longer offers missing/)
     assert.match((await ask({ think: 'xhigh' })).last.error, /no thinking level "xhigh"/)
     const res = sink()
     await title.generateTitle({ body: { provider: 'strata', modelKey: 'other', question: 'Hi' } }, res)
@@ -130,6 +130,37 @@ test('a model or thinking level the server would silently replace is refused fir
     await ask({ think: false })
     await ask()
     assert.deepEqual(requests.map((r) => r.reasoning_effort), ['low', 'none', undefined])
+})
+
+test('a model that is not loaded can be chosen, but only a question or a load switches to it', async t => {
+    const requests = fakeServer(t, [delta({ content: 'Hi' }), delta({}, 'stop')])
+    const call = async (handler, model) => {
+        const res = sink()
+        await handler({ params: { provider: 'strata' }, body: { model } }, res)
+        return res
+    }
+
+    const { data } = await call(models.handleDiscover)
+    assert.deepEqual(data.models, ['sample', 'other'])
+    assert.deepEqual(data.running, [{ name: 'sample', contextWindow: 8192 }])
+    assert.deepEqual(Object.keys(data.details), ['sample'])
+    const inspected = await call(models.handleInspect, 'other')
+    assert.deepEqual([inspected.code, inspected.data.needsLoading], [502, true])
+    assert.equal(requests.length, 0)
+
+    assert.equal((await ask({ modelKey: 'other', think: 'low' })).last.type, 'response.completed')
+    assert.deepEqual([requests[0].model, requests[0].reasoning_effort], ['other', 'low'])
+
+    const loads = fakeServer(t, Response.json({ choices: [] }))
+    assert.deepEqual((await call(models.handleLoad, 'other')).data.running, data.running)
+    assert.deepEqual([loads[0].model, loads[0].max_tokens], ['other', 1])
+})
+
+test('a model that is still loading has no context yet', async t => {
+    fakeServer(t, [], { data: [{ id: 'sample', meta: { n_ctx: 0, n_ctx_train: 0, reasoning_effort: [] } }] })
+    const res = sink()
+    await models.handleDiscover({ params: { provider: 'strata' } }, res)
+    assert.deepEqual(res.data, { models: ['sample'], running: [], details: {} })
 })
 
 test('a server that does not describe its models is taken at its word', async t => {
@@ -161,6 +192,8 @@ test('failures name the cause and never the key or the server\'s own words', asy
     assert.ok(!last.error.includes(KEY))
     failWith(503, 'loading')
     assert.match((await ask()).last.error, /busy or still loading/)
+    failWith(503, 'loading other: out of memory at /private/path')
+    assert.match((await ask()).last.error, /could not load this model/)
     failWith(400, 'prompt is too long: 9000 tokens, the limit is 8192')
     assert.match((await ask()).last.error, /too long for the context/)
     failWith(500, 'private words')
