@@ -12,6 +12,7 @@
     "bootstrap": "^5.3.9",
     "bootstrap-icons": "^1.13.2",
     "marked": "^18.4.2",
+    "pdfjs-dist": "^6.5.438",
     "prismjs": "^1.30.0",
     "vue": "^3.5.48"
   },

@@ -1,18 +1,12 @@
 // Document text extraction.
 //
-// pdf.js and mammoth are several hundred kilobytes each and most sessions
-// never upload a document, so they are fetched from a CDN on first use rather
-// than bundled. Versions are pinned with SRI hashes: an unversioned CDN url
-// silently upgrades under you, and a dynamically injected script gets no
-// integrity check unless asked for one.
+// PDF.js and mammoth are several hundred kilobytes each and most sessions never
+// upload a document, so both are loaded on first use. PDF.js is an npm package that
+// the build keeps in files of its own. Mammoth comes from a CDN, pinned with an SRI
+// hash: an unversioned CDN url silently upgrades under you, and a dynamically
+// injected script gets no integrity check unless asked for one.
 
 const CDN = {
-    pdfJs: {
-        src: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
-        integrity:
-            'sha512-q+4liFwdPC/bNdhUpZx6aXDx/h77yEQtn4I1slHydcbZK34nLaR3cAeYSJshoxIOq3mjEf7xJE8YWIUHMn+oCQ==',
-    },
-    pdfWorker: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js',
     mammoth: {
         src: 'https://unpkg.com/mammoth@1.9.1/mammoth.browser.min.js',
         integrity: 'sha384-Dmql2RDFhRnFI5K9k2OlF+n+0KL1nR4scY5Akjy8jw8GEbmChSzpsB6Q4Mv+xF0L',
@@ -92,19 +86,14 @@ const loadScriptOnce = (src, { isReady, integrity } = {}) => {
     return promise
 }
 
-const ensurePdfJs = async () => {
-    if (window.pdfjsLib) return window.pdfjsLib
+const loadPdfJs = async () => {
+    const [pdfJs, { default: workerUrl }] = await Promise.all([
+        import('pdfjs-dist'),
+        import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+    ])
+    pdfJs.GlobalWorkerOptions.workerSrc = workerUrl
 
-    await loadScriptOnce(CDN.pdfJs.src, {
-        isReady: () => !!window.pdfjsLib,
-        integrity: CDN.pdfJs.integrity,
-    })
-
-    if (!window.pdfjsLib) throw new Error('pdfjsLib not available after load')
-
-    window.pdfjsLib.GlobalWorkerOptions.workerSrc = CDN.pdfWorker
-
-    return window.pdfjsLib
+    return pdfJs
 }
 
 const ensureMammoth = async () => {
@@ -123,23 +112,30 @@ const ensureMammoth = async () => {
 // --- Extraction ---
 
 const extractPdfText = async (file) => {
-    const pdfjsLib = await ensurePdfJs()
-    const arrayBuffer = await file.arrayBuffer()
-    // PDF.js 3.x is vulnerable to code execution from malicious PDFs when
-    // eval is enabled (CVE-2024-4367). Keep disabled until the loader/worker
-    // are migrated together to a supported release.
-    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer, isEvalSupported: false }).promise
+    const { getDocument } = await loadPdfJs()
+    const loading = getDocument({
+        data: await file.arrayBuffer(),
+        // Without these character maps, Chinese, Japanese and Korean text in fonts
+        // that the file does not embed is lost. vite.config.js serves them.
+        cMapUrl: `${import.meta.env.BASE_URL}pdfjs-cmaps/`,
+    })
 
-    const pageTexts = await Promise.all(
-        Array.from({ length: pdf.numPages }, async (_, idx) => {
-            const page = await pdf.getPage(idx + 1)
-            const textContent = await page.getTextContent()
+    try {
+        const pdf = await loading.promise
+        const pageTexts = await Promise.all(
+            Array.from({ length: pdf.numPages }, async (_, idx) => {
+                const page = await pdf.getPage(idx + 1)
+                const textContent = await page.getTextContent()
 
-            return textContent.items.map((it) => it.str).join(' ')
-        }),
-    )
+                return textContent.items.map((it) => it.str).join(' ')
+            }),
+        )
 
-    return pageTexts.join('\n\n').trim()
+        return pageTexts.join('\n\n').trim()
+    } finally {
+        // Each document has a worker of its own, which would otherwise stay.
+        await loading.destroy()
+    }
 }
 
 const extractDocxText = async (file) => {
