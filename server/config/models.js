@@ -21,92 +21,16 @@ export const REASONING_OPTIONS = {
     standard: ['none', 'low', 'medium', 'high'],
     extended: ['none', 'low', 'medium', 'high', 'xhigh'],
     maximum: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
-    // GPT-6.2: the API rejects effort 'none'. The levels above 'none' are assumed
-    // to match the rest of the 6.x family -- the model pages do not list them.
+    // GPT-6.2 and 6.3: the API rejects effort 'none'. GPT-6.3 Astra's page lists
+    // these five; for 6.2 they are assumed to match it.
     maximumNoNone: ['low', 'medium', 'high', 'xhigh', 'max'],
-    minimal: ['minimal', 'low', 'medium', 'high'],
-    lowOnly: ['low', 'medium', 'high'],
 }
 
 export const MODELS = {
-    o3: {
-        id: 'o3',
-        label: 'o3',
-        order: 1,
-        tokenField: 'max_output_tokens',
-        defaultMax: 32768,
-        contextWindow: 200000,
-        reasoningOptions: REASONING_OPTIONS.lowOnly,
-        defaultReasoning: 'medium',
-    },
-    'o3-mini': {
-        id: 'o3-mini',
-        label: 'o3 mini',
-        order: 2,
-        tokenField: 'max_output_tokens',
-        defaultMax: 32768,
-        contextWindow: 200000,
-        reasoningOptions: REASONING_OPTIONS.lowOnly,
-        defaultReasoning: 'medium',
-    },
-    '4o': {
-        id: 'gpt-4o',
-        label: 'GPT - 4o',
-        order: 3,
-        tokenField: 'max_output_tokens',
-        defaultMax: 16384,
-        contextWindow: 128000,
-    },
-    '4.1': {
-        id: 'gpt-4.1',
-        label: 'GPT - 4.1',
-        order: 4,
-        tokenField: 'max_output_tokens',
-        defaultMax: 32768,
-        contextWindow: 128000,
-    },
-    '4.1-mini': {
-        id: 'gpt-4.1-mini',
-        label: 'GPT - 4.1 mini',
-        order: 5,
-        tokenField: 'max_output_tokens',
-        defaultMax: 32768,
-        contextWindow: 128000,
-    },
-    '5': {
-        id: 'gpt-5',
-        label: 'GPT - 5',
-        order: 6,
-        tokenField: 'max_output_tokens',
-        defaultMax: 32768,
-        contextWindow: 400000,
-        reasoningOptions: REASONING_OPTIONS.minimal,
-        defaultReasoning: 'medium',
-    },
-    '5-mini': {
-        id: 'gpt-5-mini',
-        label: 'GPT - 5 mini',
-        order: 7,
-        tokenField: 'max_output_tokens',
-        defaultMax: 32768,
-        contextWindow: 400000,
-        reasoningOptions: REASONING_OPTIONS.minimal,
-        defaultReasoning: 'low',
-    },
-    '5-nano': {
-        id: 'gpt-5-nano',
-        label: 'GPT - 5 nano',
-        order: 8,
-        tokenField: 'max_output_tokens',
-        defaultMax: 32768,
-        contextWindow: 400000,
-        reasoningOptions: REASONING_OPTIONS.minimal,
-        defaultReasoning: 'low',
-    },
     '5.1': {
         id: 'gpt-5.1',
         label: 'GPT - 5.1',
-        order: 9,
+        order: 1,
         tokenField: 'max_output_tokens',
         defaultMax: 32768,
         contextWindow: 400000,
@@ -116,25 +40,17 @@ export const MODELS = {
     '5.2': {
         id: 'gpt-5.2',
         label: 'GPT - 5.2',
-        order: 10,
+        order: 2,
         tokenField: 'max_output_tokens',
         defaultMax: 32768,
         contextWindow: 400000,
         reasoningOptions: REASONING_OPTIONS.extended,
         defaultReasoning: 'medium',
     },
-    '5.3': {
-        id: 'gpt-5.3-chat-latest',
-        label: 'GPT - 5.3',
-        order: 11,
-        tokenField: 'max_output_tokens',
-        defaultMax: 32768,
-        contextWindow: 128000,
-    },
     '5.4': {
         id: 'gpt-5.4-2026-03-05',
         label: 'GPT - 5.4',
-        order: 12,
+        order: 3,
         tokenField: 'max_output_tokens',
         defaultMax: 64000,
         contextWindow: 1050000,
@@ -144,7 +60,7 @@ export const MODELS = {
     '5.4-mini': {
         id: 'gpt-5.4-mini',
         label: 'GPT - 5.4 mini',
-        order: 13,
+        order: 4,
         tokenField: 'max_output_tokens',
         defaultMax: 64000,
         contextWindow: 400000,
@@ -154,7 +70,7 @@ export const MODELS = {
     '5.4-nano': {
         id: 'gpt-5.4-nano-2026-03-17',
         label: 'GPT - 5.4 nano',
-        order: 14,
+        order: 5,
         tokenField: 'max_output_tokens',
         defaultMax: 32768,
         contextWindow: 400000,
@@ -164,7 +80,7 @@ export const MODELS = {
     '5.5': {
         id: 'gpt-5.5',
         label: 'GPT - 5.5',
-        order: 15,
+        order: 6,
         tokenField: 'max_output_tokens',
         defaultMax: 64000,
         contextWindow: 1050000,
@@ -174,7 +90,7 @@ export const MODELS = {
     '5.6-sol': {
         id: 'gpt-5.6-sol',
         label: 'GPT - 5.6 Sol',
-        order: 16,
+        order: 7,
         tokenField: 'max_output_tokens',
         defaultMax: 64000,
         contextWindow: 1050000,
@@ -184,7 +100,7 @@ export const MODELS = {
     '5.6-terra': {
         id: 'gpt-5.6-terra',
         label: 'GPT - 5.6 Terra',
-        order: 17,
+        order: 8,
         tokenField: 'max_output_tokens',
         defaultMax: 64000,
         contextWindow: 1050000,
@@ -194,7 +110,7 @@ export const MODELS = {
     '5.6-luna': {
         id: 'gpt-5.6-luna',
         label: 'GPT - 5.6 Luna',
-        order: 18,
+        order: 9,
         tokenField: 'max_output_tokens',
         defaultMax: 64000,
         contextWindow: 1050000,
@@ -204,7 +120,7 @@ export const MODELS = {
     '6-astra': {
         id: 'gpt-6-astra',
         label: 'GPT - 6 Astra',
-        order: 19,
+        order: 10,
         tokenField: 'max_output_tokens',
         defaultMax: 128000,
         contextWindow: 1050000,
@@ -214,7 +130,7 @@ export const MODELS = {
     '6-sol': {
         id: 'gpt-6-sol',
         label: 'GPT - 6 Sol',
-        order: 20,
+        order: 11,
         tokenField: 'max_output_tokens',
         defaultMax: 128000,
         contextWindow: 1050000,
@@ -224,7 +140,7 @@ export const MODELS = {
     '6-luna': {
         id: 'gpt-6-luna',
         label: 'GPT - 6 Luna',
-        order: 21,
+        order: 12,
         tokenField: 'max_output_tokens',
         defaultMax: 128000,
         contextWindow: 1050000,
@@ -234,7 +150,7 @@ export const MODELS = {
     '6.1-sol': {
         id: 'gpt-6.1-sol',
         label: 'GPT - 6.1 Sol',
-        order: 22,
+        order: 13,
         tokenField: 'max_output_tokens',
         defaultMax: 128000,
         contextWindow: 1050000,
@@ -244,7 +160,7 @@ export const MODELS = {
     '6.1-terra': {
         id: 'gpt-6.1-terra',
         label: 'GPT - 6.1 Terra',
-        order: 23,
+        order: 14,
         tokenField: 'max_output_tokens',
         defaultMax: 128000,
         contextWindow: 1050000,
@@ -254,7 +170,7 @@ export const MODELS = {
     '6.2-astra': {
         id: 'gpt-6.2-astra',
         label: 'GPT - 6.2 Astra',
-        order: 24,
+        order: 15,
         tokenField: 'max_output_tokens',
         defaultMax: 128000,
         contextWindow: 1050000,
@@ -264,7 +180,18 @@ export const MODELS = {
     '6.2-sol': {
         id: 'gpt-6.2-sol',
         label: 'GPT - 6.2 Sol',
-        order: 25,
+        order: 16,
+        tokenField: 'max_output_tokens',
+        defaultMax: 128000,
+        contextWindow: 1050000,
+        reasoningOptions: REASONING_OPTIONS.maximumNoNone,
+        defaultReasoning: 'medium',
+    },
+    // Up to 922,000 of the 1,050,000 tokens can be input.
+    '6.3-astra': {
+        id: 'gpt-6.3-astra',
+        label: 'GPT - 6.3 Astra',
+        order: 17,
         tokenField: 'max_output_tokens',
         defaultMax: 128000,
         contextWindow: 1050000,
@@ -279,7 +206,7 @@ export const DEFAULT_MODEL_KEY = '5.6-luna'
 export const TITLE_MODEL = 'gpt-5.4-nano'
 
 // Ceiling on how much conversation history we resend per turn. The models
-// allow far more (gpt-5 is 400k), but every turn resends the whole array, so
+// allow far more (most take 1.05M), but every turn resends the whole array, so
 // cost grows with the square of the conversation -- and recall degrades in
 // very long contexts. This caps only what is SENT; storage keeps everything.
 export const HISTORY_TOKEN_CAP = 100000

@@ -13,7 +13,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 ### Chat
 
 - Streaming responses rendered incrementally as markdown, with syntax-highlighted code blocks (Prism grammars fetched on demand) and a copy button per block
-- Model registry — o3 through the GPT-6.2 family — with per-model reasoning effort remembered across sessions
+- Model registry — GPT-5.1 through GPT-6.3 Astra — with per-model reasoning effort remembered across sessions
 - Web search when you switch it on: OpenAI's own for OpenAI models, [Exa](https://exa.ai) for local models. Answers list the pages they cite as links
 - Per-response stats: token counts, cached and reasoning tokens, time to first text, elapsed time, tokens/sec. Replies from Ollama and Strata add prompt reading and generation time as measured by the server, and Ollama's the model load; prompt speed appears when the server reports how much of the prompt came from its cache
 - A live context estimate for the next request, broken down by history, draft, documents and RAG
