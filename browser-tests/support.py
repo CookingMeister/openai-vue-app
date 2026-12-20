@@ -194,9 +194,10 @@ def fake_embeddings(chat, vector_for=None, fail=False):
 RATES = 'Alpha rate is five. ' + 'word ' * 700 + '\n\nBeta rate is six. ' + 'other ' * 700
 
 
-def add_document(chat, text=RATES, name='rates.txt'):
+def add_document(chat, text=RATES, name='rates.txt', mime_type='text/plain'):
+    content = text if isinstance(text, bytes) else text.encode()
     chat.page.locator('input[type=file][multiple]').set_input_files(
-        {'name': name, 'mimeType': 'text/plain', 'buffer': text.encode()}
+        {'name': name, 'mimeType': mime_type, 'buffer': content}
     )
     chat.page.locator('#docStatus', has_text='1/1 embedded').wait_for()
 

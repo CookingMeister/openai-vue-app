@@ -6,6 +6,65 @@ import re
 from support import APP_URL, RATES, ROOMY, add_document, fake_embeddings, last_chat, received
 
 
+def make_pdf(pages, font):
+    """A PDF with one line of text, given as a PDF string, on each page."""
+    kids = ' '.join(f'{4 + 2 * i} 0 R' for i in range(len(pages)))
+    objects = [
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        f'<< /Type /Pages /Kids [{kids}] /Count {len(pages)} >>',
+        font,
+    ]
+    for i, text in enumerate(pages):
+        drawing = f'BT /F1 24 Tf 72 700 Td {text} Tj ET'
+        objects += [
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] '
+            f'/Resources << /Font << /F1 3 0 R >> >> /Contents {5 + 2 * i} 0 R >>',
+            f'<< /Length {len(drawing)} >>\nstream\n{drawing}\nendstream',
+        ]
+
+    pdf, offsets = '%PDF-1.4\n', []
+    for number, content in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf += f'{number} 0 obj\n{content}\nendobj\n'
+    size = len(objects) + 1
+    table = ''.join(f'{offset:010} 00000 n \n' for offset in offsets)
+    trailer = f'trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{len(pdf)}\n%%EOF\n'
+    return f'{pdf}xref\n0 {size}\n0000000000 65535 f \n{table}{trailer}'.encode()
+
+
+HELVETICA = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
+
+# Names its characters by their Shift JIS codes, and does not embed the font.
+JAPANESE = (
+    '<< /Type /Font /Subtype /Type0 /BaseFont /Ryumin-Light /Encoding /90ms-RKSJ-H '
+    '/DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Ryumin-Light '
+    '/CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 2 >> '
+    '/FontDescriptor << /Type /FontDescriptor /FontName /Ryumin-Light /Flags 4 '
+    '/FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 800 /Descent -200 '
+    '/CapHeight 700 /StemV 80 >> >>] >>'
+)
+
+
+# Nothing outside this machine can be reached here, so PDF.js has to come with the app.
+def test_text_of_every_pdf_page_is_read(open_chat):
+    chat = open_chat()
+    embedded = fake_embeddings(chat)
+    pdf = make_pdf(['(Alpha rate is five.)', '(Beta rate is six.)'], HELVETICA)
+    add_document(chat, pdf, 'rates.pdf', 'application/pdf')
+    text = ' '.join(passage for batch in embedded for passage in batch)
+    assert 'Alpha rate is five.' in text and 'Beta rate is six.' in text
+    chat.page.wait_for_timeout(200)
+    assert not chat.page.workers, 'the worker of a finished document is still there'
+
+
+def test_pdf_with_a_japanese_font_it_does_not_embed_is_read(open_chat):
+    chat = open_chat()
+    embedded = fake_embeddings(chat)
+    codes = '東京の天気'.encode('shift_jis').hex()
+    add_document(chat, make_pdf([f'<{codes}>'], JAPANESE), 'tenki.pdf', 'application/pdf')
+    assert '東京の天気' in ' '.join(passage for batch in embedded for passage in batch)
+
+
 def test_settings_can_be_saved_with_enter(open_chat):
     chat = open_chat()
     chat.page.locator('[aria-label="RAG Settings"]').click()
