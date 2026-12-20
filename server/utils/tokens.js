@@ -30,14 +30,18 @@ const FIRST_WIDE_CODE = 0x2e80
 // the like, where a token covers far fewer characters.
 const ORDINARY_WORD = 12
 
+const isDigitCode = (code) => code >= 0x30 && code <= 0x39
+
 const isSymbolCode = (code) =>
     code < 0x80 &&
-    !((code >= 0x61 && code <= 0x7a) || (code >= 0x41 && code <= 0x5a) || (code >= 0x30 && code <= 0x39))
+    !((code >= 0x61 && code <= 0x7a) || (code >= 0x41 && code <= 0x5a) || isDigitCode(code))
 
 // Measures text in tenths of a token, in one pass over a window of the string:
 // 1.3 tokens per word, and more for what is not made of ordinary words, such as
 // the parts of code and addresses between symbols. Counting words alone took a
-// page of compact JSON or Chinese for a token or two.
+// page of compact JSON or Chinese for a token or two. The figures were set against
+// the Qwen tokenizer: prose comes out up to a fifth high, code and tables up to a
+// quarter low.
 //
 // Whole tenths, so that the measures of two parts add up to exactly that of
 // both joined by whitespace. No copies or strings per word: this runs over every
@@ -62,10 +66,13 @@ export const measureText = (text, end = text.length) => {
                 tenths += 13
             } else if (isSymbolCode(previous) && code !== previous) {
                 // Not for a line of dashes, which is cheap.
-                tenths += 8
+                tenths += 12
                 run = 2
+            } else if (isDigitCode(code)) {
+                // Many models read numbers digit by digit.
+                tenths += 10
             } else if (run > ORDINARY_WORD) {
-                tenths += 4
+                tenths += 6
             }
         }
 

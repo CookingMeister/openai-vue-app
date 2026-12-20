@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { chunkTextByTokens, estimateTokens, sliceByTokenEstimate } from '../src/composables/useTokens.js'
+import { chunkTextByTokens, estimateTokens, getDocumentRoom, sliceByTokenEstimate } from '../src/composables/useTokens.js'
 import { estimateTokens as serverEstimate } from '../../server/utils/tokens.js'
 
 const PROSE = 'The quick brown fox jumps over the lazy dog. '.repeat(50)
@@ -19,11 +19,28 @@ test('the client and the server count alike', () => {
 test('ordinary words count as before, and text without spaces counts for its length', () => {
     assert.equal(estimateTokens(PROSE), Math.round(450 * 1.3))
     assert.equal(estimateTokens(CHINESE), CHINESE.length)
-    // Between two and four characters to a token.
-    for (const text of [JSON_LINES, MINIFIED]) {
-        const perToken = text.length / estimateTokens(text)
-        assert.ok(perToken > 2 && perToken < 4, `${perToken}`)
+})
+
+// Counted by the tokenizer of Qwen4.
+test('code and tables come close to what a model really counts', () => {
+    const table = Array.from({ length: 300 }, (_, i) => `2026-01-05,${i * 7919},North ${i}`).join('\n')
+
+    for (const [text, real] of [[JSON_LINES, 78038], [MINIFIED, 200000], [table, 7244]]) {
+        const ratio = estimateTokens(text) / real
+        assert.ok(ratio > 0.75 && ratio < 1.25, `${ratio}`)
     }
+})
+
+test('a file gets 70% of a large context, and less where the rest would not fit', () => {
+    const room = (contextWindow, more) =>
+        getDocumentRoom({ contextWindow, reservedOutput: 1024, systemPromptTokens: 700, ...more })
+
+    assert.equal(room(262144), Math.floor(262144 * 0.7))
+    assert.equal(room(262144, { ratio: 2 }), Math.floor(262144 * 0.35))
+    assert.equal(room(262144, { ratio: 0.5 }), room(262144))
+    assert.equal(room(4096), 1471)
+    assert.equal(room(2048), 89)
+    assert.equal(room(4096, { reservedOutput: 4000 }), 0)
 })
 
 test('a large file without line breaks is cut up quickly', () => {

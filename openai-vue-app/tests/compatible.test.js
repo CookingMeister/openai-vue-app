@@ -206,3 +206,22 @@ test('without an address there is no such provider', async () => {
     assert.ok(!registry.getRegistry().providers.some((p) => p.id === 'strata'))
     assert.equal((await ask()).res.code, 400)
 })
+
+test('an uploaded file stays in one place, so that what was read of it can be reused', async t => {
+    const requests = fakeServer(t, [delta({ content: 'Hi' }), delta({}, 'stop')])
+    const file = { docContext: 'The harbour is closed.', docName: 'notes.txt' }
+    const first = [{ role: 'user', content: 'First' }]
+    const later = [...first, { role: 'assistant', content: 'Hi' }, { role: 'user', content: 'Second' }]
+
+    await ask({ ...file, input: first })
+    await ask({ ...file, input: later, ragContext: '[1] A passage' })
+    await ask({ input: first })
+
+    const [one, two, without] = requests.map((r) => r.messages)
+    assert.ok(one[0].content.endsWith('**File:** notes.txt\n\nThe harbour is closed.'))
+    assert.deepEqual(one[0], two[0])
+    assert.deepEqual(two.map((m) => m.role), ['system', 'user', 'assistant', 'user'])
+    assert.match(two.at(-1).content, /A passage[^]*### User query:\nSecond$/)
+    assert.ok(![...one, ...two].some((m) => m.role !== 'system' && m.content.includes('harbour')))
+    assert.ok(!without[0].content.includes('Uploaded Document'))
+})

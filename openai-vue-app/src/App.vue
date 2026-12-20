@@ -664,6 +664,7 @@
                     <small id="docStatus" style="color: var(--text-muted)">
                         <span v-if="docContext" class="me-2">
                             <i class="bi bi-journal-text"></i> {{ docName }}
+                            <template v-if="documentShare">({{ documentShare }})</template>
                         </span>
                         <span v-if="hasEmbeddings">
                             <i class="bi bi-database"></i>
@@ -856,7 +857,7 @@ import {
     IMAGE_QUALITIES,
 } from '@/composables/useImageSettings.js'
 import { extractTextFromFile, isSupportedDocument, getBaseName, DOC_ACCEPT } from '@/utils/documents.js'
-import { selectHistoryForRequest, getRetrievalRoom, MIN_RETRIEVAL_TOKENS, estimateTokens, estimateContextUsage, nextHistoryRatio } from '@/composables/useTokens.js'
+import { selectHistoryForRequest, getDocumentRoom, getRetrievalRoom, MIN_RETRIEVAL_TOKENS, estimateTokens, sliceByTokenEstimate, estimateContextUsage, nextHistoryRatio } from '@/composables/useTokens.js'
 import { vBsTooltip } from '@/directives/vBsTooltip.js'
 import BaseModal from '@/components/BaseModal.vue'
 import ProviderIcon from '@/components/ProviderIcon.vue'
@@ -1151,11 +1152,53 @@ const canStartTurn = () => {
     return false
 }
 
+// A single file inlined as background context for every turn. Distinct from
+// embeddings: no retrieval, the text is sent each time, so it is cut to what the
+// chosen model has room for. OpenAI bills it with every message, so there the
+// limit stays the same however large the context.
+const MAX_OPENAI_DOC_CHARS = 200000
+
+const sentDocument = computed(() => {
+    const text = docContext.value
+    if (!isLocal.value) return text.slice(0, MAX_OPENAI_DOC_CHARS)
+
+    return sliceByTokenEstimate(
+        text,
+        getDocumentRoom({
+            contextWindow: activeModel.value?.contextWindow ?? 0,
+            reservedOutput: activeModel.value?.defaultMax ?? 0,
+            systemPromptTokens: registry.systemPromptTokens,
+            ratio: getEstimatorRatio(),
+        }),
+    )
+})
+
+const documentTokens = computed(() => estimateTokens(sentDocument.value))
+const documentIsCut = computed(() => sentDocument.value.length < docContext.value.length)
+
+// A title is a request of its own, and a local server may have to drop what it has
+// read of a large file to answer it. Strata, as it comes, kept 62,000 tokens and
+// lost 197,000. The chat keeps its provisional title until the file is removed.
+const LARGE_DOCUMENT_TOKENS = 50000
+const titleWouldCostTheFile = computed(
+    () => isLocal.value && documentTokens.value > LARGE_DOCUMENT_TOKENS,
+)
+
+// How much of the file goes along. Empty when all of it does, and when the
+// context is not known yet, as the cut is made again once it is.
+const documentShare = computed(() => {
+    if (!documentIsCut.value || contextIsGuess.value) return ''
+    if (!sentDocument.value) return 'no room for it'
+
+    const percent = Math.floor((sentDocument.value.length / docContext.value.length) * 100)
+    return `first ${Math.max(1, percent)}%`
+})
+
 const contextUsage = computed(() =>
     estimateContextUsage({
         history: buildApiHistory(),
         draftPrompt: debouncedDraft.value,
-        docContext: docContext.value,
+        docTokens: documentTokens.value,
         ragTokens: lastResolvedRagTokens.value,
         contextWindow: activeModel.value?.contextWindow ?? 128000,
         reservedOutput: activeModel.value?.defaultMax ?? 0,
@@ -1700,7 +1743,7 @@ const budgetOptions = () => ({
     systemPromptTokens: registry.systemPromptTokens,
     // Doc and RAG context are injected fresh each turn and compete with
     // history for the same input budget.
-    docTokens: docContext.value ? estimateTokens(docContext.value) : 0,
+    docTokens: documentTokens.value,
     ragTokens: lastResolvedRagTokens.value,
 })
 
@@ -1791,12 +1834,12 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         )
     let selected = selectHistory()
 
-    // Planned with the fallback, a long chat would lose its history and searches
-    // would seem not to fit. Anything shorter fits either way.
+    // Planned with the fallback, a long chat would lose its history, a file most of
+    // its text, and searches would seem not to fit. Anything shorter fits either way.
     if (
         isLocal.value &&
         activeModel.value?.contextIsGuess &&
-        (useWebSearch || searchable || selected.dropped)
+        (useWebSearch || searchable || selected.dropped || documentIsCut.value)
     ) {
         status.value = 'Loading the model...'
         // A failure is left to the question, which meets the same one and explains it.
@@ -1829,6 +1872,10 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
     const noRoom = activeModel.value?.contextIsGuess
         ? 'the size of the context is not known. Set a custom token budget in Connections.'
         : 'no room left in the context. Raise it in Connections or start a new chat.'
+
+    if (docContext.value && !sentDocument.value && !signal.aborted) {
+        showToast(`Answering without ${docName.value}: ${noRoom}`, { type: 'warning' })
+    }
 
     if (useWebSearch && isLocal.value && !signal.aborted) {
         retrievalRoom -= WEB_SEARCH_OVERHEAD
@@ -1923,7 +1970,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
             think,
             reasoning: activeReasoning.value,
             useWebSearch,
-            docContext: docContext.value,
+            docContext: sentDocument.value,
             docName: docName.value,
             ragContext,
             documentSources: searchable ? searchableSources.value : [],
@@ -2008,7 +2055,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
 
         // Fire-and-forget: the title is cosmetic and its model call should not
         // hold up the next message.
-        if (!result.aborted && result.text) {
+        if (!result.aborted && result.text && !titleWouldCostTheFile.value) {
             maybeGenerateTitle(currentConversationId.value, selection).catch((err) =>
                 console.warn('Title generation failed:', err),
             )
@@ -2274,10 +2321,6 @@ async function confirmEditPrompt(msg) {
 
 // --- Documents & RAG ---
 
-// A single file inlined as background context for every turn. Distinct from
-// embeddings: no retrieval, the whole text is sent each time, so it is capped.
-const MAX_DOC_CONTEXT_CHARS = 200000
-
 async function onPickContextFile(event) {
     const file = event.target.files?.[0]
     event.target.value = '' // let the same file be chosen again
@@ -2297,15 +2340,11 @@ async function onPickContextFile(event) {
 
         if (!text.trim()) throw new Error('No readable text found in that file.')
 
-        const trimmed =
-            text.length > MAX_DOC_CONTEXT_CHARS ? text.slice(0, MAX_DOC_CONTEXT_CHARS) : text
+        setDocContext(text, getBaseName(file))
 
-        setDocContext(trimmed, getBaseName(file))
-
-        const note =
-            trimmed.length < text.length
-                ? `Loaded ${docName.value} (truncated to ${MAX_DOC_CONTEXT_CHARS.toLocaleString()} chars)`
-                : `Loaded ${docName.value} as context`
+        const note = documentShare.value
+            ? `Loaded ${docName.value} (${documentShare.value}). To search all of it, use Add files for embeddings.`
+            : `Loaded ${docName.value} as context`
 
         status.value = note
         showToast(note, { type: 'success' })
