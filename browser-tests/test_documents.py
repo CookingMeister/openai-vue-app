@@ -371,3 +371,51 @@ def test_openai_gets_the_same_length_of_a_file_whatever_the_model(open_chat):
     assert 'notes.txt (first 40%)' in chat.page.locator('#docStatus').inner_text()
     chat.ask_and_wait('hello there')
     assert len(sent[0]['docContext']) == 200_000
+
+
+def test_attached_file_belongs_to_its_chat(open_chat):
+    chat = open_chat('ok:1')
+    status = chat.page.locator('#docStatus')
+
+    def sent():
+        return 'harbour' in json.dumps(last_chat()['messages'])
+
+    # Added before the chat exists.
+    attach_file(chat, 'The harbour is closed.')
+    chat.ask_and_wait('first chat')
+    assert sent()
+
+    chat.page.locator('.new-chat-btn').click()
+    assert status.inner_text().strip() == ''
+    chat.ask_and_wait('second chat')
+    assert not sent()
+
+    chat.load()
+    assert status.inner_text().strip() == ''
+    chat.page.locator('.sidebar-toggle-btn').click()
+    chat.page.locator('.conversation-main').nth(1).click()
+    status.get_by_text('notes.txt').wait_for()
+    chat.ask_and_wait('still there?')
+    assert sent()
+
+    chat.page.locator('.action-control-btn').click()
+    chat.page.get_by_text('Delete file context').click()
+    chat.page.get_by_text('Document context cleared').first.wait_for()
+    assert chat.saved('files') == []
+
+
+def test_deleting_a_chat_deletes_its_file(open_chat):
+    chat = open_chat('ok:1')
+    chat.ask_and_wait('hello there')
+    attach_file(chat, 'The harbour is closed.')
+    chat.page.wait_for_timeout(200)
+    assert [file['name'] for file in chat.saved('files')] == ['notes.txt']
+
+    chat.page.locator('.sidebar-toggle-btn').click()
+    chat.page.locator('.conversation-item').hover()
+    chat.page.locator('.conversation-menu-btn').click()
+    chat.page.locator('.conversation-item .dropdown-item-danger').click()
+    chat.page.locator('#confirmModal .btn-danger').click()
+    chat.page.locator('.conversation-empty').wait_for()
+    assert chat.page.locator('#docStatus').inner_text().strip() == ''
+    assert chat.saved('files') == []

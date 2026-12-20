@@ -30,7 +30,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 
 ### Documents and retrieval
 
-- Attach a file as plain context: `.txt`, `.md`, `.log`, `.htm(l)`, `.pdf`, `.docx`, and common source-code extensions. It is sent with every question, cut to what the chosen model has room for (see [File context](#file-context))
+- Attach a file as plain context: `.txt`, `.md`, `.log`, `.htm(l)`, `.pdf`, `.docx`, and common source-code extensions. It belongs to its chat and is sent with every question there, cut to what the chosen model has room for (see [File context](#file-context))
 - Or embed files into a browser-side vector store and let the model search them. Embeddings are made by Ollama on the machine running the server; the index lives in IndexedDB and is never uploaded
 - The model can call a `search_documents` tool mid-answer. The tool is *declared* on the server but *executed* in the browser, because that is where the index is — the call is streamed back, the client runs the search and returns the result on a follow-up request
 - Answers cite the chunks they used, with source file and similarity score
@@ -134,14 +134,14 @@ Strata then appears as a provider in the model menu and in Connections, and work
 
 ### File context
 
-**Add file as context** keeps the whole file in the browser and cuts it each time a question is sent, so changing the model changes how much goes along. The line under the message box shows the share, such as `report.pdf (first 62%)`.
+**Add file as context** keeps the text of the whole file in the browser with the chat it was added to, one file per chat, and cuts it each time a question is sent, so changing the model changes how much goes along. The line under the message box shows the share, such as `report.pdf (first 62%)`.
 
 - **Ollama and Strata:** up to 70% of the context, or 75% of what the reply, the system prompt and a safety margin leave over, whichever is less. With a 262,144-token context that is about 740,000 characters of English prose, and less for code and tables.
 - **OpenAI:** the first 200,000 characters, whatever the model, because the file is billed with every question.
 
 The share is planned with an estimate. Code, tables and other dense text can take up to about a third more tokens than planned.
 
-For a local model the file is part of the system message, so the server can reuse what it has read of it. The first question about a large file can take minutes; later ones mostly read only what is new, unless something else used the server in between. While more than about 50,000 tokens of a file are attached, the chat keeps its provisional title, because asking for one could make Strata drop the file and read it again. To search a file that does not fit, use **Add files for embeddings**.
+For a local model the file is part of the system message, so the server can reuse what it has read of it. The first question about a large file can take minutes; later ones mostly read only what is new, unless something else used the server in between. While more than about 50,000 tokens of a file are attached, the chat is named after the file and the first question instead of getting a title, because asking for one could make Strata drop the file and read it again. A title is made once the file is removed. To search a file that does not fit, use **Add files for embeddings**.
 
 ### Document search
 
@@ -268,7 +268,7 @@ RAG defaults (chunk size, overlap, top-k, similarity floor, token budget) are in
 
 ## Data and privacy
 
-Conversations, generated images and document embeddings all live in your browser's IndexedDB (`PLBChatDB` and `embeddingsDB`) — there is no database on the server and no user accounts. The server holds the API keys, forwards requests, and stores nothing.
+Conversations, attached files, generated images and document embeddings all live in your browser's IndexedDB (`PLBChatDB` and `embeddingsDB`) — there is no database on the server and no user accounts. The server holds the API keys, forwards requests, and stores nothing.
 
 Chat history, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Image requests go to OpenAI. With Web Search on, a local model's search terms and the addresses of the pages it opens go to Exa; the model writes those terms from your messages. Embedding happens on the machine running the server, but the passages that match a question, and the names of the files searched, go to the provider answering it. Clearing site data deletes the local history irreversibly.
 

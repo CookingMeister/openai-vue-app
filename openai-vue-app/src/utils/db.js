@@ -1,14 +1,15 @@
 // IndexedDB layer.
 //
-// Generated images live in their own store so the conversation records stay
-// small: getAll() on startup and the per-message rewrite in saveConversation()
-// must never drag image blobs around.
+// Generated images and attached files live in stores of their own so the
+// conversation records stay small: getAll() on startup and the per-message
+// rewrite in saveConversation() must never drag them around.
 
 const DB_NAME = 'PLBChatDB'
-const DB_VERSION = 2
+const DB_VERSION = 3
 
 export const CONVERSATION_STORE = 'conversations'
 export const IMAGE_STORE = 'images'
+export const FILE_STORE = 'files'
 
 let dbPromise = null
 
@@ -35,9 +36,23 @@ export const openChatDB = () => {
                 imgStore.createIndex('conversationId', 'conversationId', { unique: false })
                 imgStore.createIndex('messageId', 'messageId', { unique: false })
             }
+
+            // v3: the file attached to a chat, at most one each.
+            if (!db.objectStoreNames.contains(FILE_STORE)) {
+                db.createObjectStore(FILE_STORE, { keyPath: 'conversationId' })
+            }
         }
 
-        request.onsuccess = () => resolve(request.result)
+        request.onsuccess = () => {
+            const db = request.result
+
+            // Makes way for a newer version of the app in another tab.
+            db.onversionchange = () => {
+                db.close()
+                dbPromise = null
+            }
+            resolve(db)
+        }
         request.onerror = () => reject(request.error)
 
         // Fires if an older-version connection is still open in another tab.
@@ -107,6 +122,19 @@ export const putConversation = async (conversation) => {
 
 export const deleteConversationFromDB = (id) =>
     withStore(CONVERSATION_STORE, 'readwrite', (store) => requestToPromise(store.delete(id)))
+
+// --- Attached files ---
+
+export const putChatFile = ({ conversationId, name, text }) =>
+    withStore(FILE_STORE, 'readwrite', (store) =>
+        requestToPromise(store.put({ conversationId, name, text })),
+    )
+
+export const getChatFile = (conversationId) =>
+    withStore(FILE_STORE, 'readonly', (store) => requestToPromise(store.get(conversationId)))
+
+export const deleteChatFile = (conversationId) =>
+    withStore(FILE_STORE, 'readwrite', (store) => requestToPromise(store.delete(conversationId)))
 
 // --- Images ---
 

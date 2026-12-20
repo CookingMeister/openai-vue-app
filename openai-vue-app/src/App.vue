@@ -859,7 +859,7 @@ import {
 } from '@/composables/useWebSearch.js'
 import { useConversations } from '@/composables/useConversations.js'
 import { useMessageTree } from '@/composables/useMessageTree.js'
-import { deleteImagesForMessages } from '@/utils/db.js'
+import { deleteChatFile, deleteImagesForMessages, getChatFile, putChatFile } from '@/utils/db.js'
 import { MAX_CHUNK_TOKENS, useRag } from '@/composables/useRag.js'
 import { useToasts } from '@/composables/useToasts.js'
 import { useConfirm } from '@/composables/useConfirm.js'
@@ -1196,6 +1196,15 @@ const LARGE_DOCUMENT_TOKENS = 50000
 const titleWouldCostTheFile = computed(
     () => isLocal.value && documentTokens.value > LARGE_DOCUMENT_TOKENS,
 )
+
+// Without a title, two chats about the same file read alike in the sidebar.
+// Not marked as generated, so a real title replaces it once the file is gone.
+const nameChatAfterFile = async () => {
+    const conv = currentConversation.value
+    const name = docName.value
+    if (!conv || conv.titleGenerated || !name || conv.title.startsWith(`${name}: `)) return
+    await renameConversation(conv.id, `${name}: ${conv.title}`)
+}
 
 // How much of the file goes along. Empty when all of it does, and when the
 // context is not known yet, as the cut is made again once it is.
@@ -1776,6 +1785,9 @@ const persistCurrentConversation = async () => {
     } catch (err) {
         console.warn('Failed to save conversation:', err)
     }
+
+    // A file added to a new chat waits for the chat to get its id.
+    await storeChatFile()
 }
 
 // The finished answer with its failure, if any, beneath it. Whatever text got
@@ -2068,10 +2080,11 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
 
         // Fire-and-forget: the title is cosmetic and its model call should not
         // hold up the next message.
-        if (!result.aborted && result.text && !titleWouldCostTheFile.value) {
-            maybeGenerateTitle(currentConversationId.value, selection).catch((err) =>
-                console.warn('Title generation failed:', err),
-            )
+        if (!result.aborted && result.text) {
+            const titling = titleWouldCostTheFile.value
+                ? nameChatAfterFile()
+                : maybeGenerateTitle(currentConversationId.value, selection)
+            titling.catch((err) => console.warn('Title generation failed:', err))
         }
 
         if (result.aborted) status.value = 'Stopped'
@@ -2332,6 +2345,36 @@ async function confirmEditPrompt(msg) {
     await runTurn({ prompt: newPrompt, botMsg })
 }
 
+// --- The file of a chat ---
+
+// Counts the moves to another chat, so that what started in one does not end up in
+// the next.
+let chatVisit = 0
+let fileIsStored = true
+
+async function storeChatFile() {
+    const conversationId = currentConversationId.value
+    if (fileIsStored || !conversationId) return
+
+    fileIsStored = true
+    try {
+        await putChatFile({ conversationId, name: docName.value, text: docContext.value })
+    } catch (err) {
+        console.warn('Failed to store the attached file:', err)
+        showToast(`${docName.value} could not be saved. It is gone once you leave this chat.`, {
+            type: 'warning',
+        })
+    }
+}
+
+// What the chat being entered has attached, if anything.
+function enterChat(file = null) {
+    chatVisit += 1
+    fileIsStored = true
+    if (file) setDocContext(file.text, file.name)
+    else clearDocContext()
+}
+
 // --- Documents & RAG ---
 
 async function onPickContextFile(event) {
@@ -2339,6 +2382,8 @@ async function onPickContextFile(event) {
     event.target.value = '' // let the same file be chosen again
 
     if (!file) return
+
+    const visit = chatVisit
 
     if (!isSupportedDocument(file)) {
         status.value = `Unsupported file type: ${getBaseName(file)}`
@@ -2352,8 +2397,11 @@ async function onPickContextFile(event) {
         const text = await extractTextFromFile(file)
 
         if (!text.trim()) throw new Error('No readable text found in that file.')
+        if (visit !== chatVisit) throw new Error('Another chat was opened in the meantime.')
 
         setDocContext(text, getBaseName(file))
+        fileIsStored = false
+        await storeChatFile()
 
         const note = documentShare.value
             ? `Loaded ${docName.value} (${documentShare.value}). To search all of it, use Add files for embeddings.`
@@ -2362,8 +2410,8 @@ async function onPickContextFile(event) {
         status.value = note
         showToast(note, { type: 'success' })
     } catch (err) {
-        status.value = `Could not read file: ${err.message}`
-        showToast(`Could not read file: ${err.message}`, { type: 'error' })
+        status.value = `Could not add file: ${err.message}`
+        showToast(`Could not add file: ${err.message}`, { type: 'error' })
     }
 }
 
@@ -2414,7 +2462,7 @@ async function onReindex() {
     }
 }
 
-function onClearDocContext() {
+async function onClearDocContext() {
     // Not disabled when empty: a dead menu item gives no feedback and no
     // pointer cursor, so the click is answered with an explanation instead.
     if (!docContext.value) {
@@ -2423,6 +2471,15 @@ function onClearDocContext() {
     }
 
     clearDocContext()
+    fileIsStored = true
+    if (currentConversationId.value) {
+        try {
+            await deleteChatFile(currentConversationId.value)
+        } catch (err) {
+            console.warn('Failed to delete the attached file:', err)
+        }
+    }
+
     status.value = 'Document context cleared'
     showToast('Document context cleared', { type: 'success' })
 }
@@ -2517,8 +2574,19 @@ const MISSING_IMAGE_HTML =
 async function onOpenConversation(id) {
     if (refuseWhileBusy()) return
 
+    // Read before anything changes, so a question can never go out without it.
+    const visit = ++chatVisit
+    const file = await getChatFile(id).catch((err) => {
+        console.warn('Failed to read the attached file:', err)
+        showToast('The file attached to this chat could not be read.', { type: 'warning' })
+    })
+    // Meanwhile another chat may have been opened, or a question asked in this one.
+    if (visit !== chatVisit || refuseWhileBusy()) return
+
     const conv = conversations.value.find((c) => c.id === id)
     if (!conv) return
+
+    enterChat(file)
 
     // The outgoing conversation's blob urls are about to go out of scope.
     releaseAllObjectUrls()
@@ -2579,6 +2647,7 @@ function onNewChat() {
     if (refuseWhileBusy()) return
 
     startNewConversation()
+    enterChat()
     lastResolvedRagTokens.value = 0
     addWelcomeMessage()
     input.value = ''
@@ -2643,6 +2712,7 @@ async function onDeleteConversation(conv) {
 // Retrieval state has to go with the deleted chat, or the context meter keeps
 // counting its documents.
 function showEmptyChat() {
+    enterChat()
     lastResolvedRagTokens.value = 0
     addWelcomeMessage()
     status.value = 'Ready'
