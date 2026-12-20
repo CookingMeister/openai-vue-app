@@ -4,6 +4,7 @@ import {
     getAllConversations,
     putConversation,
     deleteConversationFromDB,
+    deleteChatFile,
     putImage,
     getImage,
     deleteImagesForConversation,
@@ -155,11 +156,12 @@ export const useConversations = () => {
     const removeConversation = async (id) => {
         await deleteConversationFromDB(id)
 
-        // Cascade: a deleted chat takes its generated images with it.
+        // Cascade: a deleted chat takes its generated images and its file with it.
         try {
             await deleteImagesForConversation(id)
+            await deleteChatFile(id)
         } catch (err) {
-            console.warn('Failed to delete images for conversation:', err)
+            console.warn('Failed to delete what belonged to the conversation:', err)
         }
 
         conversations.value = conversations.value.filter((c) => c.id !== id)
