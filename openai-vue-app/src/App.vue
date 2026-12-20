@@ -1197,6 +1197,15 @@ const titleWouldCostTheFile = computed(
     () => isLocal.value && documentTokens.value > LARGE_DOCUMENT_TOKENS,
 )
 
+// Without a title, two chats about the same file read alike in the sidebar.
+// Not marked as generated, so a real title replaces it once the file is gone.
+const nameChatAfterFile = async () => {
+    const conv = currentConversation.value
+    const name = docName.value
+    if (!conv || conv.titleGenerated || !name || conv.title.startsWith(`${name}: `)) return
+    await renameConversation(conv.id, `${name}: ${conv.title}`)
+}
+
 // How much of the file goes along. Empty when all of it does, and when the
 // context is not known yet, as the cut is made again once it is.
 const documentShare = computed(() => {
@@ -2071,10 +2080,11 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
 
         // Fire-and-forget: the title is cosmetic and its model call should not
         // hold up the next message.
-        if (!result.aborted && result.text && !titleWouldCostTheFile.value) {
-            maybeGenerateTitle(currentConversationId.value, selection).catch((err) =>
-                console.warn('Title generation failed:', err),
-            )
+        if (!result.aborted && result.text) {
+            const titling = titleWouldCostTheFile.value
+                ? nameChatAfterFile()
+                : maybeGenerateTitle(currentConversationId.value, selection)
+            titling.catch((err) => console.warn('Title generation failed:', err))
         }
 
         if (result.aborted) status.value = 'Stopped'

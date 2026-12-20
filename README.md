@@ -141,7 +141,7 @@ Strata then appears as a provider in the model menu and in Connections, and work
 
 The share is planned with an estimate. Code, tables and other dense text can take up to about a third more tokens than planned.
 
-For a local model the file is part of the system message, so the server can reuse what it has read of it. The first question about a large file can take minutes; later ones mostly read only what is new, unless something else used the server in between. While more than about 50,000 tokens of a file are attached, the chat keeps its provisional title, because asking for one could make Strata drop the file and read it again. To search a file that does not fit, use **Add files for embeddings**.
+For a local model the file is part of the system message, so the server can reuse what it has read of it. The first question about a large file can take minutes; later ones mostly read only what is new, unless something else used the server in between. While more than about 50,000 tokens of a file are attached, the chat is named after the file and the first question instead of getting a title, because asking for one could make Strata drop the file and read it again. A title is made once the file is removed. To search a file that does not fit, use **Add files for embeddings**.
 
 ### Document search
 

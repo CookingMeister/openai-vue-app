@@ -112,6 +112,8 @@ def test_file_is_cut_to_the_context_of_the_chosen_model(open_strata):
     # A title would make the server read the file again.
     chat.page.wait_for_timeout(300)
     assert len(received('STRATA-TITLE')) == titles
+    # The file's name tells it apart from other chats about the same file.
+    assert chat.saved()[0]['title'] == 'notes.txt: hello there'
 
     # The context of the other one is only known once it is loaded.
     loads = len(received('STRATA-LOAD'))
@@ -122,6 +124,7 @@ def test_file_is_cut_to_the_context_of_the_chosen_model(open_strata):
     assert [load['model'] for load in received('STRATA-LOAD')[loads:]] == [SECOND]
     assert words_sent() == pytest.approx(131072 * 0.7 / 1.3, rel=0.01)
     assert 'notes.txt (first 35%)' in status.inner_text()
+    assert chat.saved()[0]['title'] == 'notes.txt: hello there'
 
     chat.page.locator('.action-control-btn').click()
     chat.page.get_by_text('Delete file context').click()
