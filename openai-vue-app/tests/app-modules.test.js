@@ -54,3 +54,58 @@ test('failed turns and failed images survive a save and reload', async () => {
     assert.equal(answer.image, undefined)
     assert.deepEqual(image.image, { id: null, prompt: 'cat', op: 'generate' })
 })
+
+test('a chat is exported as it reads on screen, whatever its answers contain', async () => {
+    const { conversationToMarkdown } = await vite.ssrLoadModule('/src/utils/exportMarkdown.js')
+    const node = (id, parentId, role, fields) => ({ id, parentId, role, content: '', ...fields })
+    const nodes = [
+        node('q', null, 'user', { content: 'What is *new*?', children: ['old', 'a'], activeChild: 'a' }),
+        node('old', 'q', 'assistant', { content: 'Another version', children: [] }),
+        node('a', 'q', 'assistant', {
+            content: 'See [1].\n\n```js\nstopped here',
+            stats: { model: 'qwen' },
+            errorText: 'Error: cut',
+            citations: [
+                { idx: 1, url: 'https://x.y/a_(b)', title: 'A [draft]' },
+                { idx: 2, source: 'notes.txt', chunkIndex: 0, similarity: 0.7 },
+            ],
+            children: ['p'],
+        }),
+        node('p', 'a', 'assistant', { image: { id: 'i', prompt: 'a red boat' }, children: [] }),
+    ]
+    const createdAt = new Date(2026, 11, 20, 23, 30).getTime()
+
+    assert.equal(
+        conversationToMarkdown({ title: 'News', createdAt, tree: { headId: 'p', nodes } }),
+        `# News
+
+*2026-12-20*
+
+## You
+
+What is *new*?
+
+## Assistant (qwen)
+
+See [1].
+
+\`\`\`js
+stopped here
+\`\`\`
+
+> Error: cut
+
+**Sources**
+
+- [1] [A \\[draft\\]](<https://x.y/a_(b)>)
+- [2] notes.txt
+
+## Assistant
+
+*[Image: a red boat]*
+`,
+    )
+    // Chats from before branching.
+    const flat = { title: 'Old', messages: [{ role: 'user', content: '````md\n```\n````' }] }
+    assert.equal(conversationToMarkdown(flat), '# Old\n\n## You\n\n````md\n```\n````\n')
+})

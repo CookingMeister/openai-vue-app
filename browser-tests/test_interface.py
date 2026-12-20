@@ -268,3 +268,41 @@ def test_stats_tooltip_does_not_cover_the_panel(open_chat):
     chat.page.wait_for_timeout(300)
     trigger.hover()
     tooltip.wait_for()
+
+
+# --- Export ---
+
+
+def exported(chat, button):
+    with chat.page.expect_download() as download:
+        button.click()
+    return download.value.suggested_filename, download.value.path().read_text()
+
+
+def test_chat_is_exported_from_the_header_and_from_its_menu(open_chat):
+    chat = open_chat()
+    export = chat.page.locator('header [aria-label="Export as Markdown"]')
+    assert export.is_disabled(), 'there is no chat yet'
+
+    fake_openai(chat, openai_answer('First **answer**'))
+    chat.ask_and_wait('hello there')
+    name, text = exported(chat, export)
+    assert name == 'A-title.md'
+    assert text.startswith('# A title\n')
+    assert '## You\n\nhello there\n\n## Assistant (gpt)\n\nFirst **answer**\n' in text
+
+    chat.page.set_viewport_size({'width': 360, 'height': 700})
+    box = export.bounding_box()
+    assert box['x'] + box['width'] <= 360, 'off the edge of a phone'
+    chat.page.set_viewport_size({'width': 1300, 'height': 900})
+
+    # Another chat than the one that is open.
+    chat.page.locator('.sidebar-toggle-btn').click()
+    chat.page.locator('.new-chat-btn').click()
+    assert export.is_disabled()
+    chat.page.locator('.sidebar-toggle-btn').click()
+    chat.page.wait_for_timeout(350)
+    chat.page.locator('.conversation-item').hover()
+    chat.page.locator('.conversation-menu-btn').click()
+    item = chat.page.locator('.dropdown-item', has_text='Export as Markdown')
+    assert exported(chat, item) == (name, text)

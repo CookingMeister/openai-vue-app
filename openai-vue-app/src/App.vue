@@ -45,6 +45,11 @@
                                     </button>
                                 </li>
                                 <li>
+                                    <button class="dropdown-item" type="button" @click="onExportConversation(conv)">
+                                        <i class="bi bi-filetype-md me-2"></i>Export as Markdown
+                                    </button>
+                                </li>
+                                <li>
                                     <button class="dropdown-item dropdown-item-danger" type="button"
                                         @click="onDeleteConversation(conv)">
                                         <i class="bi bi-trash me-2"></i>Delete
@@ -227,8 +232,14 @@
                     <div class="d-flex align-items-center gap-3">
                         <div id="connectionStatus" class="d-flex align-items-center gap-2">
                             <div :class="['status-dot', connectionDotClass, 'ms-2 me-1']"></div>
-                            <small style="color: var(--text-muted)">{{ connectionText }}</small>
+                            <small class="connection-text" style="color: var(--text-muted)">{{ connectionText }}</small>
                         </div>
+                        <button class="btn btn-outline-secondary header-btn" type="button"
+                            aria-label="Export as Markdown"
+                            v-bs-tooltip="{ title: 'Export as Markdown', placement: 'bottom' }"
+                            :disabled="!currentConversation || busy" @click="onExportConversation(currentConversation)">
+                            <i class="bi bi-filetype-md" aria-hidden="true"></i>
+                        </button>
                     </div>
                 </div>
             </div>
@@ -835,7 +846,8 @@ import { highlightElement } from '@/utils/prism.js'
 import { renderStreamingMarkdown, resetStreamingRender } from '@/utils/streamingMarkdown.js'
 import { messageCopyText, writeClipboard } from '@/utils/clipboard.js'
 import { statsRows } from '@/utils/responseStats.js'
-import { base64ToBlob, toImageFileName, clickDownloadLink, IMAGE_MIME } from '@/utils/image.js'
+import { base64ToBlob, toFileName, clickDownloadLink, IMAGE_FORMAT, IMAGE_MIME } from '@/utils/image.js'
+import { conversationToMarkdown } from '@/utils/exportMarkdown.js'
 
 import { thinkingLabel, useModels } from '@/composables/useModels.js'
 import { useChatStream } from '@/composables/useChatStream.js'
@@ -938,6 +950,7 @@ const { isStreaming, send: streamSend, stop: stopStream } = useChatStream()
 const {
     conversations,
     currentConversationId,
+    currentConversation,
     loadConversations,
     saveConversation,
     renameConversation,
@@ -1488,7 +1501,7 @@ function downloadImage(url, altText) {
     if (!url) return
 
     try {
-        clickDownloadLink(url, toImageFileName(altText))
+        clickDownloadLink(url, toFileName(altText, IMAGE_FORMAT, 'image'))
     } catch (err) {
         console.warn('[Download] Failed:', err)
         showToast('Unable to download image in this environment. Right-click it instead.', {
@@ -2592,6 +2605,19 @@ async function confirmRename() {
     renameDraft.value = ''
 }
 
+function onExportConversation(conv) {
+    const isCurrent = conv.id === currentConversationId.value
+    if (isCurrent && refuseWhileBusy()) return
+
+    // What is on screen, even if saving it failed.
+    const markdown = conversationToMarkdown(isCurrent ? { ...conv, tree: serializeTree() } : conv)
+    const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown' }))
+
+    clickDownloadLink(url, toFileName(conv.title, 'md', 'chat'))
+    // Not at once: the browser may still have to start reading it.
+    setTimeout(() => URL.revokeObjectURL(url), 10000)
+}
+
 async function onDeleteConversation(conv) {
     // A turn in progress would save itself back as a new, empty chat.
     if (conv.id === currentConversationId.value && refuseWhileBusy()) return
@@ -2830,6 +2856,17 @@ main.flex-fill,
     animation: pulse 1s infinite;
 }
 
+/* No room beside the model menu. Still there for screen readers. */
+@media (max-width: 575.98px) {
+    .connection-text {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+}
+
 /*************************************************************
     Message Appearance & Animation
     **************************************************************/
@@ -2910,6 +2947,7 @@ main.flex-fill,
 
 .sidebar-toggle-btn,
 .new-chat-btn,
+.header-btn,
 .sidebar-settings-btn {
     width: var(--control-size);
     height: var(--control-size);
@@ -2927,6 +2965,7 @@ main.flex-fill,
 
 .sidebar-toggle-btn:hover,
 .new-chat-btn:hover,
+.header-btn:hover,
 .sidebar-settings-btn:hover {
     background: var(--bg-primary);
     color: var(--text-primary);
@@ -2934,6 +2973,7 @@ main.flex-fill,
 
 .sidebar-toggle-btn i,
 .new-chat-btn i,
+.header-btn i,
 .sidebar-settings-btn i {
     font-size: 1.25rem;
     line-height: 1;
