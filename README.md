@@ -1,8 +1,8 @@
 # Vue AI App
 
-A self-hosted chat client for the OpenAI [Responses API](https://platform.openai.com/docs/api-reference/responses): streaming conversations, web search, image generation, and retrieval over your own documents — with the document index and chat history kept in your browser, and your API keys kept on your own server.
+A self-hosted chat client for the OpenAI [Responses API](https://platform.openai.com/docs/api-reference/responses) and for models on your own [Ollama](https://ollama.com) or [Strata](https://github.com/RustingStudio/RustingStrata) server: streaming conversations, web search, image generation, and retrieval over your own documents — with the document index and chat history kept in your browser, and your API keys kept on your own server.
 
-Vue 3 single-page app in front, small Express proxy behind. The browser never talks to OpenAI directly and never sees the key.
+Vue 3 single-page app in front, small Express proxy behind. The browser never talks to OpenAI or a model server directly and never sees a key.
 
 ## Screenshot
 
@@ -61,7 +61,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 
 ```bash
 git clone <this repo>
-cd vue-ai-app2
+cd openai-vue-app
 
 npm ci                          # root: concurrently, for the combined dev script
 npm ci --prefix server          # API dependencies
@@ -126,7 +126,9 @@ Strata then appears as a provider in the model menu and in Connections, and work
 
 - Context and thinking levels of the loaded model are read together with the model list, so there is nothing to inspect first. Those of another model are shown as unknown until it has been loaded once, by a question or with **Inspect model** → **Load model** in Connections, and are then remembered in this browser. The context is fixed when Strata starts and cannot be requested from here; a custom budget still limits the history and the output.
 - Every model the server lists is offered. Asking one that is not loaded makes Strata switch to it, which takes a while and replaces the model for everyone using the server. Strata lists and switches models only for its admin key; with a customer key only the loaded one appears.
-- Before each request the app checks that the server still has the chosen model and thinking level, because Strata silently uses something else if it does not.
+- Before each request the app checks that the server still has the chosen model and thinking level, because Strata silently uses something else if it does not. The levels of a model that is not loaded are unknown, so those are not checked.
+- A title never makes Strata switch models. If another model has been loaded in the meantime, the chat keeps its provisional title until a later answer.
+- The waiting times described for Ollama apply here too. A model that takes longer than 285 seconds to load can make the question fail; ask again once it is loaded.
 - Thinking tokens are part of the output count; Strata does not report them separately.
 
 ### Document search
@@ -139,7 +141,7 @@ ollama pull embeddinggemma-2:270m
 
 It runs on the CPU, so it takes no GPU memory from the chat model. A question takes well under a second once the model is loaded; indexing is slower, at roughly a second per 500-token chunk on an older 4-core desktop.
 
-The model is told the names of the files ticked in RAG Settings, so it can search for "this file" without asking which one. Those names and the passages that match go to the provider you are chatting with. A model that cannot call tools still gets the passages that match your question; it just cannot search again in its own words. With Ollama, results are limited to what fits in the model's context, counting the model's own thinking between searches, so a 4,096-token context leaves room for only a few passages.
+The model is told the names of the files ticked in RAG Settings, so it can search for "this file" without asking which one. Those names and the passages that match go to the provider you are chatting with. A model that cannot call tools still gets the passages that match your question; it just cannot search again in its own words. With Ollama and Strata, results are limited to what fits in the model's context, counting the model's own thinking between searches, so a 4,096-token context leaves room for only a few passages.
 
 Files indexed with another embedding model are not searched until you click **Re-index** at the bottom of the page. The stored text is used, so the original files are not needed.
 
@@ -225,13 +227,16 @@ The front end resolves `@` to `src/`, configured in `vite.config.js` and mirrore
 
 ## API
 
-Every route is proxied; none of them accept a model id the registry doesn't know.
+The browser reaches every service through these routes. An OpenAI model that is not in the registry is replaced by the default one. Ollama and Strata models are whatever those servers offer, and the browser can only choose a configured server, never an address.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `POST` | `/api/chat` | Streams a response (SSE passthrough), including tool calls |
 | `GET` | `/api/models` | The model registry and defaults, revalidated on every load |
-| `GET` | `/api/models/:provider/running` | Which models a local server has loaded |
+| `GET` | `/api/models/:provider` | Lists the models of an Ollama or Strata server |
+| `GET` | `/api/models/:provider/running` | Which models that server has loaded |
+| `POST` | `/api/models/:provider/inspect` | Reads one model's context and thinking levels, without loading it |
+| `POST` | `/api/models/:provider/load` | Loads a model, to learn the context it gets |
 | `POST` | `/api/title` | Generates a conversation title from the first exchange |
 | `POST` | `/api/embeddings` | Batch-embeds text with the local Ollama (`kind`: `query` or `document`) |
 | `POST` | `/api/web/search` | Searches the web with Exa, for local models |
