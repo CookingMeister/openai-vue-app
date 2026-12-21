@@ -294,6 +294,31 @@ Chat history, attached text and title prompts go to the selected provider. Switc
 - Document extraction regression tests use Node's test runner and jsdom. Run `npm test --prefix openai-vue-app`; they cover HTML titles, text boundaries, nested lists/tables, code formatting and content preservation through chunk preparation, without calling OpenAI. PDFs are covered by the browser tests, with the real PDF.js.
 - Re-embed previously indexed HTML files to apply extraction improvements, and files with little whitespace, such as compact JSON or Chinese text, to have them split into chunks of the right size. Existing stored chunks are not rebuilt automatically.
 
+## Future development
+
+Planned, in rough order of priority. None of it is built yet.
+
+### Next
+
+1. **Backup and restore** — save all chats and personas to a file and load them back. They exist only in one browser, so clearing its data loses them.
+2. **Basalt** — one more provider, next to Ollama and Strata.
+
+### Everyday use
+
+3. **Continue a cut-off answer** — pick up where a reply stopped at the output limit, instead of regenerating it.
+4. **Chat search and folders** — search first, then folders to group chats.
+
+### Working with models
+
+5. **What was sent** — show the exact system prompt, history and settings behind an answer.
+6. **Side-by-side answers** — put one question to two models and compare. Two models on the same local server may have to take turns.
+
+### Display
+
+7. **Copy table button** — like the one on code blocks.
+8. **Mermaid diagrams** — draw diagrams that a model writes as text. Needs a library.
+9. **LaTeX maths** — draw formulas, with KaTeX for instance. Needs a library, and the rule that tells models not to use LaTeX has to go.
+
 ## License
 
 MIT © Shawn Meister — see [LICENSE](LICENSE).
