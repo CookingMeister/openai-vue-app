@@ -360,3 +360,25 @@ test('a free page that fails and an unreadable answer are both handled', async (
     await createWebTools({ citations: [], onSearchFailed: (r) => reasons.push(r) }).search({ query: 'q' }, room)
     assert.match(reasons[0], /cannot read/)
 })
+
+test('the log shows when Exa refused and what it said about its limit, but not the query', async (t) => {
+    const headers = { 'Retry-After': '30', 'X-RateLimit-Remaining': '0', 'X-Request-Id': 'abc' }
+    const inside = { jsonrpc: '2.0', id: 1, error: { message: 'Rate limit exceeded' } }
+    const replies = [
+        () => new Response('slow down', { status: 429, headers }),
+        () => Response.json(inside, { headers }),
+        () => new Response('slow down', { status: 429 }),
+    ]
+    serve(t, (url, body, count) => replies[count - 1](), null)
+
+    for (let i = 0; i < replies.length; i++) {
+        await createWebTools({ citations: [] }).search({ query: 'private words' }, room)
+    }
+
+    const lines = console.warn.mock.calls.map((call) => call.arguments.join(' '))
+    for (const line of lines.slice(0, 2)) {
+        assert.match(line, /^\[Web\] \d{4}-\d\d-\d\dT\S+Z Exa returned HTTP 429 \(retry-after: 30, x-ratelimit-remaining: 0\)$/)
+    }
+    assert.match(lines[2], /HTTP 429 \(no limit headers\)$/)
+    assert.doesNotMatch(lines.join(), /private/)
+})
