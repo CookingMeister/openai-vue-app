@@ -1,15 +1,21 @@
 import axios from 'axios'
 import FormData from 'form-data'
 
-// Image model. gpt-image always returns base64, never a hosted URL, so the
-// client stores the bytes in IndexedDB and renders a local blob url.
-const IMAGE_MODEL = 'gpt-image-1'
+// Image model. GPT Image models always return base64, never a hosted URL, so the
+// client stores the bytes in IndexedDB and renders a local blob url. OpenAI retires
+// them after a year or two, and then every request fails.
+const IMAGE_MODEL = 'gpt-image-2.6-sunburst'
 const IMAGE_FORMAT = 'png'
 
-// What gpt-image-1 accepts. The client picks from the same lists, but a
+// What the app offers, all of which the model accepts. The client picks from the same lists, but a
 // request body is untrusted input and an unknown value makes OpenAI reject the
 // whole call, so anything unrecognised falls back to the default here.
-export const IMAGE_SIZES = ['auto', '1024x1024', '1536x1024', '1024x1536']
+// Other sizes work too, if both edges are multiples of 16 and at most 3840, the
+// ratio is between 1:3 and 3:1, and there are 655,360 to 8,294,400 pixels.
+export const IMAGE_SIZES = [
+    'auto', '1024x1024', '1536x1024', '1024x1536', '1536x864', '864x1536',
+    '2048x2048', '2560x1440', '1440x2560',
+]
 export const IMAGE_QUALITIES = ['auto', 'low', 'medium', 'high']
 
 const DEFAULT_SIZE = '1024x1024'
@@ -28,6 +34,29 @@ const authHeaders = () => ({
 const upstreamError = (response) =>
     response.data?.error?.message || `Image request failed (${response.status})`
 
+// The settings are the ones OpenAI used, which with "auto" only it knows.
+const readImage = ({ status, data }, prompt) => {
+    if (status >= 400) {
+        throw new Error(upstreamError({ status, data }))
+    }
+
+    const item = data?.data?.[0]
+
+    if (!item?.b64_json) {
+        throw new Error('No image returned.')
+    }
+
+    return {
+        b64_json: item.b64_json,
+        format: IMAGE_FORMAT,
+        prompt,
+        model: data.model ?? IMAGE_MODEL,
+        size: data.size,
+        quality: data.quality,
+        usage: data.usage,
+    }
+}
+
 const generateImage = async (prompt, { size, quality } = {}) => {
     const response = await axios.post(
         GENERATION_URL,
@@ -45,26 +74,11 @@ const generateImage = async (prompt, { size, quality } = {}) => {
         },
     )
 
-    if (response.status >= 400) {
-        throw new Error(upstreamError(response))
-    }
-
-    const item = response.data?.data?.[0]
-
-    if (!item?.b64_json) {
-        throw new Error('No image returned.')
-    }
-
-    return {
-        b64_json: item.b64_json,
-        format: IMAGE_FORMAT,
-        prompt,
-    }
+    return readImage(response, prompt)
 }
 
-// gpt-image-1 treats the mask as optional: without one it re-imagines the
-// whole frame, which is what the "iterate on this image" flow wants.
-const editImage = async (image, prompt, mask = null, { size, quality } = {}) => {
+// Reworks the whole frame, which is what the "iterate on this image" flow wants.
+const editImage = async (image, prompt, { size, quality } = {}) => {
     const formData = new FormData()
 
     formData.append('model', IMAGE_MODEL)
@@ -72,13 +86,6 @@ const editImage = async (image, prompt, mask = null, { size, quality } = {}) => 
         filename: image.originalname || 'image.png',
         contentType: image.mimetype || 'image/png',
     })
-
-    if (mask) {
-        formData.append('mask', mask.buffer, {
-            filename: mask.originalname || 'mask.png',
-            contentType: mask.mimetype || 'image/png',
-        })
-    }
 
     formData.append('prompt', prompt)
     formData.append('n', '1')
@@ -93,21 +100,7 @@ const editImage = async (image, prompt, mask = null, { size, quality } = {}) => 
         maxContentLength: Infinity,
     })
 
-    if (response.status >= 400) {
-        throw new Error(upstreamError(response))
-    }
-
-    const item = response.data?.data?.[0]
-
-    if (!item?.b64_json) {
-        throw new Error('No image returned.')
-    }
-
-    return {
-        b64_json: item.b64_json,
-        format: IMAGE_FORMAT,
-        prompt,
-    }
+    return readImage(response, prompt)
 }
 
 export default {

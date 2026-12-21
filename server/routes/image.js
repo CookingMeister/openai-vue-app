@@ -10,14 +10,7 @@ const upload = multer({ limits: { fileSize: 25 * 1024 * 1024 } })
 
 router.post('/generate-image', imageController.generateImage)
 
-router.post(
-    '/edit-image',
-    upload.fields([
-        { name: 'image', maxCount: 1 },
-        { name: 'mask', maxCount: 1 },
-    ]),
-    imageController.editImage,
-)
+router.post('/edit-image', upload.single('image'), imageController.editImage)
 
 router.use((err, req, res, next) => {
     console.error('Image route error:', err)

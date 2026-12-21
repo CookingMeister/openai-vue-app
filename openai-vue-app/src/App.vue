@@ -308,16 +308,16 @@
                                             <a :href="msg.imageUrl" target="_blank" rel="noopener"
                                                 v-bs-tooltip="'Open full size in a new tab'">
                                                 <img :src="msg.imageUrl" :alt="msg.imagePrompt || ''"
-                                                    class="img-fluid rounded shadow-sm chat-image" />
+                                                    :class="['img-fluid', 'rounded', 'shadow-sm', 'chat-image', editingImage?.id === msg.imageId ? 'is-editing' : '']" />
                                             </a>
 
-                                            <!-- Refine button (left of download button): aims the next
+                                            <!-- Edit button (left of download button): aims the next
                                                  composer prompt at this image. -->
                                             <button class="btn btn-outline-secondary img-download-btn px-2"
                                                 style="position: absolute; top: 8px; right: 48px; opacity: 0.8; z-index: 21;"
                                                 @click="beginImageEdit(msg.imageInfo)" :disabled="!msg.imageUrl"
-                                                v-bs-tooltip="'Refine this image'">
-                                                <i class="bi bi-arrow-repeat"></i>
+                                                aria-label="Edit image" v-bs-tooltip="'Edit image'">
+                                                <i class="bi bi-pencil"></i>
                                             </button>
 
                                             <!-- Download button: -->
@@ -600,7 +600,7 @@
                                         @click="clearPromptMode">&times;</button>
                                 </span>
                                 <span v-if="editingImage" class="pill" data-kind="image-edit">
-                                    <span class="pill-icon"><i class="bi bi-arrow-repeat"></i></span>
+                                    <span class="pill-icon"><i class="bi bi-pencil"></i></span>
                                     <span class="pill-label">Editing image</span>
                                     <button type="button" class="close" aria-label="Stop editing this image"
                                         @click="clearImageEdit">&times;</button>
@@ -755,7 +755,7 @@
                             {{ option.label }}
                         </option>
                     </select>
-                    <div class="form-text">gpt-image-1 renders no smaller than 1024 on its short edge.</div>
+                    <div class="form-text">Large sizes cost more and take longer.</div>
                 </div>
                 <div class="col-12">
                     <label for="imageQuality" class="form-label">Quality</label>
@@ -878,7 +878,7 @@ import { markdownToHtml, finalizeMarkdown, escapeHtml } from '@/utils/markdown.j
 import { highlightElement } from '@/utils/prism.js'
 import { renderStreamingMarkdown, resetStreamingRender } from '@/utils/streamingMarkdown.js'
 import { messageCopyText, writeClipboard } from '@/utils/clipboard.js'
-import { statsRows } from '@/utils/responseStats.js'
+import { createImageStats, statsRows } from '@/utils/responseStats.js'
 import { base64ToBlob, toFileName, clickDownloadLink, IMAGE_FORMAT, IMAGE_MIME } from '@/utils/image.js'
 import { conversationToMarkdown } from '@/utils/exportMarkdown.js'
 
@@ -949,7 +949,7 @@ const status = ref('Ready')
 const promptInput = ref(null)
 const chatContainer = ref(null)
 const isSending = ref(false)
-// The image a refine prompt applies to, or null when the composer generates.
+// The image an edit prompt applies to, or null when the composer generates.
 const editingImage = ref(null)
 const connectionStatus = ref('disconnected')
 
@@ -1092,7 +1092,7 @@ const PROMPT_MODES = { IMAGE: 'image', WEB_SEARCH: 'web-search' }
 const DEFAULT_PLACEHOLDER = 'Type your message ... (Shift+Enter for new line)'
 const SHORT_PLACEHOLDER = 'Type your message ...'
 const IMAGE_PLACEHOLDER = 'Describe your image ...'
-const IMAGE_EDIT_PLACEHOLDER = 'Describe the change ...'
+const IMAGE_EDIT_PLACEHOLDER = 'Describe the change, then press Send'
 
 const activePromptMode = ref(null)
 
@@ -1518,21 +1518,11 @@ function scrollToBottom() {
     }, 100)
 }
 
-// ----------- Generation with gpt-image-1 -----------
-// gpt-image-1 returns base64, never a hosted url. Decode to a Blob up front:
+// ----------- Image generation -----------
+// The server returns base64, never a hosted url. Decode to a Blob up front:
 // it is what gets stored, rendered and re-edited, and it is ~33% smaller than
 // the base64 it arrived as.
-async function generateImage(prompt) {
-    const response = await fetch('/api/image/generate-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            prompt,
-            size: imageSettings.size,
-            quality: imageSettings.quality,
-        })
-    })
-
+async function readImageResponse(response, startTime) {
     if (!response.ok) {
         const errorData = await response.json().catch(() => ({}))
         throw new Error(errorData.error || `HTTP ${response.status}`)
@@ -1543,18 +1533,33 @@ async function generateImage(prompt) {
 
     return {
         blob: base64ToBlob(data.b64_json, IMAGE_MIME),
-        prompt,
+        stats: createImageStats(data, startTime),
     }
 }
 
-// ----------- Edits with gpt-image-1 -----------
+async function generateImage(prompt) {
+    const startTime = Date.now()
+    const response = await fetch('/api/image/generate-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            prompt,
+            size: imageSettings.size,
+            quality: imageSettings.quality,
+        })
+    })
 
-// Takes the Blob we already hold; there is no remote url to fetch. No mask is
-// sent: gpt-image-1 treats it as optional and reworks the whole frame without
-// one, which is exactly what "iterate on this image" means.
+    return readImageResponse(response, startTime)
+}
+
+// ----------- Image edits -----------
+
+// Takes the Blob we already hold; there is no remote url to fetch. The
+// whole frame is reworked, which is exactly what "iterate on this image" means.
 async function generateImageEdit(sourceBlob, prompt) {
     if (!sourceBlob) throw new Error('No source image to edit.')
 
+    const startTime = Date.now()
     const formData = new FormData()
     formData.append('image', sourceBlob, 'image.png')
     formData.append('prompt', prompt)
@@ -1566,18 +1571,7 @@ async function generateImageEdit(sourceBlob, prompt) {
         body: formData
     })
 
-    if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}))
-        throw new Error(errorData.error || `HTTP ${response.status}`)
-    }
-
-    const data = await response.json()
-    if (!data.b64_json) throw new Error('No image returned.')
-
-    return {
-        blob: base64ToBlob(data.b64_json, IMAGE_MIME),
-        prompt,
-    }
+    return readImageResponse(response, startTime)
 }
 
 // Every rendered image is a same-origin blob: url backed by the image store,
@@ -1600,7 +1594,7 @@ function downloadImage(url, altText) {
 
 // A pending image bubble, carrying everything needed to run the same request
 // again. Without that record, Regenerate has no way to tell a generation from
-// a refinement and falls through to a chat turn, answering a picture with
+// an edit and falls through to a chat turn, answering a picture with
 // prose. `parentId` forks a new attempt beside an existing one.
 const appendImagePlaceholder = ({ label, prompt, op, instruction, sourceId, parentId }) =>
     appendNode(
@@ -1620,9 +1614,9 @@ const appendImagePlaceholder = ({ label, prompt, op, instruction, sourceId, pare
     )
 
 // Fills a pending bubble with the bytes that came back, stores them and saves.
-// Shared by generation, refinement and regeneration, which differ only in which
+// Shared by generation, editing and regeneration, which differ only in which
 // endpoint produced the blob.
-const settleImageMessage = async (botMsg, blob, prompt) => {
+const settleImageMessage = async (botMsg, { blob, stats }, prompt) => {
     const imageId = Date.now().toString(36)
 
     // Rendered from the bytes we already hold, so the image appears whether or
@@ -1632,6 +1626,7 @@ const settleImageMessage = async (botMsg, blob, prompt) => {
     botMsg.imageUrl = createImageUrl(imageId, blob)
     botMsg.imageId = imageId
     botMsg.imageInfo = { id: imageId, blob, prompt }
+    botMsg.stats = stats
 
     status.value = 'Image generated'
     connectionStatus.value = 'connected'
@@ -1660,8 +1655,8 @@ async function runImageGeneration(botMsg, prompt) {
     status.value = 'Requesting image...'
 
     try {
-        const { blob } = await generateImage(prompt)
-        await settleImageMessage(botMsg, blob, prompt)
+        const image = await generateImage(prompt)
+        await settleImageMessage(botMsg, image, prompt)
     } catch (error) {
         await failImageMessage(botMsg, error)
     } finally {
@@ -1692,7 +1687,7 @@ function requestImage(prompt) {
 // on. An error sets msg.html, which ends the wait as much as an image does.
 const isImagePending = (msg) => !!msg.isImage && !msg.imageUrl && !msg.html
 
-// Refining is an ordinary prompt: the button only says which image it applies
+// Editing is an ordinary prompt: the button only says which image it applies
 // to, then the textarea is used exactly as it is for anything else.
 function beginImageEdit(imageInfo) {
     if (!imageInfo) return
@@ -1716,7 +1711,7 @@ async function runImageEdit(botMsg, instruction, prompt, source) {
     scrollToBottom()
     isSending.value = true
     connectionStatus.value = 'connecting'
-    status.value = 'Refining image...'
+    status.value = 'Editing image...'
 
     try {
         const sourceBlob = source?.blob || (source?.id ? await getImageBlob(source.id) : null)
@@ -1724,8 +1719,8 @@ async function runImageEdit(botMsg, instruction, prompt, source) {
 
         // Only the instruction is sent: the model already has the picture, and
         // restating the original description pulls it back toward that image.
-        const { blob } = await generateImageEdit(sourceBlob, instruction)
-        await settleImageMessage(botMsg, blob, prompt)
+        const image = await generateImageEdit(sourceBlob, instruction)
+        await settleImageMessage(botMsg, image, prompt)
     } catch (error) {
         await failImageMessage(botMsg, error)
     } finally {
@@ -1734,7 +1729,7 @@ async function runImageEdit(botMsg, instruction, prompt, source) {
 }
 
 async function requestImageEdit(instruction, target) {
-    // The stored prompt keeps the subject from the image being refined, so a
+    // The stored prompt keeps the subject from the image being edited, so a
     // caption and a download filename still say what the picture is after
     // several passes -- the instruction alone ("make it snow") would not.
     const composedPrompt = target?.prompt
@@ -1742,19 +1737,19 @@ async function requestImageEdit(instruction, target) {
         : instruction
 
     appendNode({
-        content: `Refine image: ${instruction}`,
+        content: `Edit image: ${instruction}`,
         html: '',
         role: 'user',
         timestamp: Date.now(),
     })
 
     const botMsg = appendImagePlaceholder({
-        label: 'Refining image...',
+        label: 'Editing image...',
         prompt: composedPrompt,
         op: 'edit',
         instruction,
         // The bytes are found by id when the edit runs, so a regeneration much
-        // later can still reach the picture this was refined from.
+        // later can still reach the picture this was made from.
         sourceId: target?.id,
     })
 
@@ -1768,11 +1763,11 @@ async function requestImageEdit(instruction, target) {
 }
 
 // Regenerating an image repeats the request that produced it -- a generation
-// from the same prompt, a refinement from the same instruction against the same
+// from the same prompt, an edit from the same instruction against the same
 // source image -- rather than asking the chat model about it.
 //
 // An image with no recorded imageOp falls back to a generation from the
-// caption, which for a refinement is the subject and the instruction run
+// caption, which for an edit is the subject and the instruction run
 // together. That still produces a picture.
 async function retryImageMessage(botMsg, userMsg) {
     if (isLocal.value) {
@@ -1783,14 +1778,14 @@ async function retryImageMessage(botMsg, userMsg) {
     const isEdit = botMsg.imageOp === 'edit'
 
     if (isEdit && !botMsg.imageSourceId) {
-        showToast('The image this was refined from is no longer available.', { type: 'warning' })
+        showToast('The image this was made from is no longer available.', { type: 'warning' })
         return
     }
 
     const prompt = botMsg.imagePrompt || userMsg.content
 
     const fresh = appendImagePlaceholder({
-        label: isEdit ? 'Refining image...' : 'Generating image...',
+        label: isEdit ? 'Editing image...' : 'Generating image...',
         prompt,
         op: isEdit ? 'edit' : 'generate',
         instruction: botMsg.imageInstruction,
@@ -4801,7 +4796,7 @@ pre[class*="language-"] {
     margin-right: -0.85rem;
 }
 
-/* A gpt-image render is at least 1024px on its short edge, which would other-
+/* A generated image is at least 1024px on its short edge, which would other-
    wise fill the bubble. Shown at a readable size in the transcript; the anchor
    around it opens the full-resolution blob in a new tab.
 
@@ -4825,8 +4820,16 @@ pre[class*="language-"] {
     cursor: zoom-in;
 }
 
+/* The one the next prompt will change. */
+.chat-image.is-editing {
+    outline: 2px solid var(--bg-bot);
+    outline-offset: 2px;
+}
+
+/* Less its own left margin: wider, it would stretch the block past the image, and
+   the buttons are placed from the edge of the block. */
 .image-caption {
-    max-width: var(--chat-image-max);
+    max-width: calc(var(--chat-image-max) - 0.5rem);
 }
 
 .img-block-wrapper .img-download-btn {

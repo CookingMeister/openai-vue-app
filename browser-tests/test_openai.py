@@ -119,3 +119,50 @@ def test_image_that_is_gone_is_not_an_empty_bubble(open_chat):
     chat.load()
     chat.open_saved()
     assert chat.answers()[0]
+
+
+def test_next_prompt_changes_the_image_picked_for_editing(open_chat):
+    chat = open_chat()
+    sent = []
+
+    def edited(route):
+        sent.append(route.request.post_data_buffer)
+        route.fulfill(json={'b64_json': PICTURE})
+
+    chat.page.route(GENERATE, lambda route: route.fulfill(json={'b64_json': PICTURE}))
+    chat.page.route('**/api/image/edit-image', edited)
+    ask_for_image(chat)
+    chat.page.get_by_role('button', name='Edit image', exact=True).click()
+    assert chat.page.locator('.chat-image.is-editing').count() == 1
+    assert 'Describe the change' in chat.page.locator('.message-input').get_attribute('placeholder')
+
+    chat.ask('make it blue')
+    chat.page.locator('.chat-image').nth(1).wait_for()
+    assert len(sent) == 1 and b'make it blue' in sent[0]
+    assert chat.page.locator('.user-message').last.inner_text() == 'Edit image: make it blue'
+    chat.page.locator('.chat-image.is-editing').wait_for(state='detached')
+
+
+def test_image_has_stats_that_are_saved_and_buttons_within_the_picture(open_chat):
+    usage = {'input_tokens': 12, 'output_tokens': 345, 'input_tokens_details': {'image_tokens': 0}}
+    image = {'b64_json': PICTURE, 'model': 'gpt-image-x', 'size': '1536x864', 'quality': 'low', 'usage': usage}
+    chat = open_chat()
+    chat.page.route(GENERATE, lambda route: route.fulfill(json=image))
+    chat.switch_on('Create image')
+    chat.ask('a red cat on a fence, with a caption that is long enough to fill the line')
+    chat.page.wait_for_selector('.chat-image')
+
+    picture = chat.page.locator('.chat-image').bounding_box()
+    button = chat.page.locator('.img-download-btn').last.bounding_box()
+    space = picture['x'] + picture['width'] - button['x'] - button['width']
+    assert 7 <= space <= 9
+
+    for _ in range(2):
+        chat.page.get_by_role('button', name='Response stats').click()
+        text = chat.page.locator('.stats-popover').inner_text()
+        assert '1536 × 864' in text and 'Low' in text and '345' in text
+        assert 'Tokens / sec' not in text
+        chat.page.wait_for_timeout(300)
+        chat.load()
+        chat.open_saved()
+        chat.page.wait_for_selector('.chat-image')

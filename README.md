@@ -74,12 +74,13 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 
 ### Images
 
-- Generate with `gpt-image-1` by switching the composer to image mode and describing what you want
-- Size and quality are picked in Image Settings, from the sidebar: square, landscape or portrait, and low / medium / high / auto quality. The choice is saved per browser, and the server validates it against the same lists before forwarding
+- Generate with `gpt-image-2.6-sunburst` by switching the composer to image mode and describing what you want
+- Size and quality are picked in Image Settings, from the sidebar: square, landscape, portrait, widescreen or tall, some of them also large, and low / medium / high / auto quality. The choice is saved per browser, and the server validates it against the same lists before forwarding
+- Per-image stats: model, size, quality, token counts and time to complete
 - Images render at a readable size in the transcript; click one to open the full-resolution version in a new tab
-- Refine any image you've generated: the button on it aims the composer at that image, and your next prompt becomes the edit instruction. The pill clears when you dismiss it or when the edit completes
-- Refinements go through `/v1/images/edits`, which re-renders the whole frame from your instruction rather than patching a region, so successive passes drift from the original. Captions and download names keep the original subject alongside each instruction
-- Regenerate on a picture repeats the request that made it (a generation from the same prompt, a refinement from the same instruction against the same source image), and the new attempt lands beside the old one as a branch
+- Edit any image you've generated: the button on it aims the composer at that image, and your next prompt becomes the edit instruction. The pill clears when you dismiss it or when the edit completes
+- Edits go through `/v1/images/edits`, which re-renders the whole frame from your instruction rather than patching a region, so successive passes drift from the original. Captions and download names keep the original subject alongside each instruction
+- Regenerate on a picture repeats the request that made it (a generation from the same prompt, an edit from the same instruction against the same source image), and the new attempt lands beside the old one as a branch
 - Images are stored as bytes in IndexedDB, in a separate object store so conversation records stay small
 
 ### Conversations
@@ -295,7 +296,7 @@ The browser reaches every service through these routes. An OpenAI model that is 
 | `POST` | `/api/web/search` | Searches the web with Exa, for local models |
 | `POST` | `/api/web/page` | Returns the text of one public web page, through Exa |
 | `POST` | `/api/image/generate-image` | Generates an image |
-| `POST` | `/api/image/edit-image` | Refines one from a text instruction (multipart, in-memory, 25 MB cap) |
+| `POST` | `/api/image/edit-image` | Edits one from a text instruction (multipart, in-memory, 25 MB cap) |
 
 ## Configuration
 
@@ -317,7 +318,6 @@ Chat history, attached text and title prompts go to the selected provider. Switc
 ## Notes and limits
 
 - **No authentication.** Anyone who reaches the server can spend your API credits, so keep it on localhost or put a proxy in front of it before exposing it.
-- The edit endpoint accepts an optional mask, which would confine changes to one region. The app never sends one, so the plumbing is there but unused; region editing would need a brush UI producing a same-size PNG with alpha.
 - mammoth (for `.docx`) and Prism grammars load from a CDN on first use rather than being bundled, so the app needs network access for those features the first time. Both are pinned by version; the mammoth script is also checked against an SRI hash.
 - PDFs are read with [PDF.js](https://mozilla.github.io/pdf.js/) from npm (`pdfjs-dist`), so `npm audit` covers it. The build puts it in files of its own, loaded with the first PDF, and its character maps in `dist/pdfjs-cmaps/`. Those are needed for Chinese, Japanese and Korean PDFs that do not embed their fonts. PDF.js supports current browsers only, and a web server for `dist/` has to send `.mjs` files as JavaScript. A scanned PDF without a text layer has no text to read.
 - Document extraction regression tests use Node's test runner and jsdom. Run `npm test --prefix openai-vue-app`; they cover HTML titles, text boundaries, nested lists/tables, code formatting and content preservation through chunk preparation, without calling OpenAI. PDFs are covered by the browser tests, with the real PDF.js.

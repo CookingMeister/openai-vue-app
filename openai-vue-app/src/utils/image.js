@@ -1,6 +1,6 @@
 // Image helpers.
 //
-// gpt-image-1 always returns base64 and never a hosted url, so the bytes are
+// The image model always returns base64 and never a hosted url, so the bytes are
 // decoded once on arrival and everything downstream -- display, download,
 // storage, re-editing -- works from that single Blob.
 

@@ -1,13 +1,17 @@
 import { reactive, readonly } from 'vue'
 
-// The values gpt-image-1 accepts. Anything outside these lists is rejected by
-// the API, so the picker offers exactly this set and the server checks the
-// request against the same lists before forwarding it.
+// The picker offers exactly these values, and the server checks the request against
+// the same lists before forwarding it.
 export const IMAGE_SIZES = [
     { value: 'auto', label: 'Auto (model chooses)' },
     { value: '1024x1024', label: 'Square — 1024 × 1024' },
     { value: '1536x1024', label: 'Landscape — 1536 × 1024' },
     { value: '1024x1536', label: 'Portrait — 1024 × 1536' },
+    { value: '1536x864', label: 'Widescreen — 1536 × 864' },
+    { value: '864x1536', label: 'Tall — 864 × 1536' },
+    { value: '2048x2048', label: 'Large square — 2048 × 2048' },
+    { value: '2560x1440', label: 'Large widescreen — 2560 × 1440' },
+    { value: '1440x2560', label: 'Large tall — 1440 × 2560' },
 ]
 
 export const IMAGE_QUALITIES = [
