@@ -7,6 +7,9 @@ import { estimateTokens, sliceByTokenEstimate } from './useTokens.js'
 // cost, since a model may ask for several searches in a round.
 const MAX_CALLS = 8
 
+const NO_CALLS_LEFT =
+    'No searches or page reads are left. Do not call any more tools. Finish everything the user asked for with what you already have.'
+
 // A page gets this much at most, so that one long article cannot use up the room
 // for everything else.
 const MAX_PAGE_TOKENS = 6000
@@ -131,7 +134,7 @@ export const createWebTools = ({ citations, userText = '', onStatus, onSearchFai
             return refuse('The query is too long. Search again with a short question or a few keywords.')
         }
         if (failure) return refuse(failure)
-        if (overLimit()) return refuse('No searches left. Answer from what you already have.')
+        if (overLimit()) return refuse(NO_CALLS_LEFT)
 
         onStatus?.('Searching the web...')
 
@@ -180,7 +183,7 @@ export const createWebTools = ({ citations, userText = '', onStatus, onSearchFai
                 'Only pages from your search results, or links the user sent, can be opened. Use web_search first.',
             )
         }
-        if (overLimit()) return refuse('No pages left to open. Answer from what you already have.')
+        if (overLimit()) return refuse(NO_CALLS_LEFT)
 
         onStatus?.(`Reading ${new URL(address).hostname}...`)
 

@@ -361,6 +361,10 @@
                                                 v-stream-markdown="msg.content"></div>
                                         </template>
                                         <div v-else class="message-content small" v-html="msg.html" v-code-enhance></div>
+                                        <div v-if="msg.stats?.unfinished" class="small mt-2 text-warning" role="status">
+                                            The model still wanted to search after its last search, so the answer may
+                                            be incomplete. Ask it to continue.
+                                        </div>
                                         <div v-if="msg.stats?.truncated || msg.retryWithoutThinking"
                                             class="small mt-2" role="status">
                                             <span v-if="msg.stats?.truncated" class="text-warning">
@@ -2165,6 +2169,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
 
         if (result.aborted) status.value = 'Stopped'
         else if (result.stats.truncated) status.value = 'Stopped at length limit'
+        else if (result.stats.unfinished) status.value = 'Stopped at search limit'
         else status.value = 'Response completed'
 
         connectionStatus.value = 'connected'

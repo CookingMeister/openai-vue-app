@@ -143,9 +143,40 @@ test('a model that keeps searching has to answer in the end', async (t) => {
             : [{ message: { content: 'Enough.' } }, FINAL],
     )
 
-    assert.equal(searches.length, 5)
-    assert.equal(requests.length, 6)
+    // Eight rounds that search, two that are refused, and one without the tool.
+    assert.equal(searches.length, 8)
+    assert.equal(requests.length, 11)
     assert.equal(result.text, 'Enough.')
+    assert.equal(result.stats.unfinished, undefined)
+})
+
+test('a model is told when searching is over and can then finish with its tools', async (t) => {
+    const isOver = (m) => m.role === 'tool' && /No searches are left/.test(m.content)
+    const { result, requests, searches } = await run(t, (body) =>
+        body.messages.some(isOver)
+            ? [{ message: { content: 'All done.' } }, FINAL]
+            : [{ message: { tool_calls: [CALL] } }, FINAL],
+    )
+
+    assert.equal(searches.length, 8)
+    assert.equal(requests.length, 9)
+    assert.ok(requests.at(-1).tools)
+    assert.equal(requests.at(-1).messages.filter(isOver).length, 1)
+    assert.equal(result.text, 'All done.')
+    assert.equal(result.stats.unfinished, undefined)
+})
+
+test('an answer that ends in another search is marked as unfinished', async (t) => {
+    const lastWords = [
+        { content: 'Two more checks.<tool_call>\n<function=search_documents>' },
+        { content: 'Two more checks.', tool_calls: [CALL] },
+    ]
+    for (const message of lastWords) {
+        const { result } = await run(t, (body) =>
+            body.tools ? [{ message: { tool_calls: [CALL] } }, FINAL] : [{ message }, FINAL],
+        )
+        assert.equal(result.stats.unfinished, true)
+    }
 })
 
 test('a model has to answer once its own words have used up the room', async (t) => {

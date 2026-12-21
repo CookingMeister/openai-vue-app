@@ -53,6 +53,8 @@ const searchDocuments = (body, write) => {
         const thinking = isAsked(body, 'think hard') ? 'hm '.repeat(1200) : 'hm'
         write({ message: { thinking, content: done ? '' : 'Let me check.' } })
         write(toolCall('search_documents', { query: `beta ${done}` }))
+    } else if (isAsked(body, 'never finish')) {
+        write({ message: { content: 'One more check.<tool_call><function=search_documents>' } })
     } else {
         write({ message: { content: `Final answer [1] after ${done}` } })
     }

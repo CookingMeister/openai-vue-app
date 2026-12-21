@@ -5,6 +5,7 @@ import chat from '../../server/services/chatService.js'
 import models from '../../server/controllers/modelController.js'
 import registry from '../../server/services/modelService.js'
 import title from '../../server/services/titleService.js'
+import { useChatStream } from '../src/composables/useChatStream.js'
 
 // Servers that speak OpenAI's chat completions API, without any network.
 const KEY = 'sk-never-shown'
@@ -224,4 +225,42 @@ test('an uploaded file stays in one place, so that what was read of it can be re
     assert.match(two.at(-1).content, /A passage[^]*### User query:\nSecond$/)
     assert.ok(![...one, ...two].some((m) => m.role !== 'system' && m.content.includes('harbour')))
     assert.ok(!without[0].content.includes('Uploaded Document'))
+})
+
+test('a model that wants to search past the limit still finishes its answer', async (t) => {
+    // Behaves like the real server: calls are only recognised when tools were given.
+    const requests = []
+    fakeServer(t)
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+        if (url.endsWith('/models')) return Response.json(list)
+        if (url === '/api/chat') {
+            const res = sink()
+            await chat.streamChatCompletion({ body: JSON.parse(init.body) }, res)
+            return new Response(res.text)
+        }
+
+        const body = JSON.parse(init.body)
+        requests.push(body)
+        const refused = body.messages.some((m) => m.role === 'tool' && /"ok":false/.test(m.content))
+        const events = refused
+            ? [delta({ content: 'The full code.' }, 'stop')]
+            : body.tools
+              ? [piece(0, { name: 'web_search', arguments: '{"query":"x"}' }, 'c'), delta({}, 'tool_calls')]
+              : [delta({ content: '<tool_call><function=web_search>' }, 'stop')]
+        return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('') + 'data: [DONE]\n\n')
+    })
+
+    let searches = 0
+    const result = await useChatStream().send({
+        provider: 'strata',
+        modelKey: 'sample',
+        input: [{ role: 'user', content: 'Check this and rewrite it' }],
+        useWebSearch: true,
+        onToolCall: async () => ({ ok: true, found: ++searches }),
+    })
+
+    assert.equal(searches, 8)
+    assert.equal(requests.length, 10)
+    assert.equal(result.text, 'The full code.')
+    assert.equal(result.stats.unfinished, undefined)
 })

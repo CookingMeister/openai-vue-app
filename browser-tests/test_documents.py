@@ -120,7 +120,18 @@ def test_model_that_keeps_searching_has_to_answer(open_chat):
     fake_embeddings(chat)
     add_document(chat)
     chat.ask_and_wait('what is the rate')
-    assert 'Final answer [1] after 5' in chat.answers()[-1]
+    assert 'Final answer [1] after 10' in chat.answers()[-1]
+
+
+def test_answer_that_ends_in_another_search_says_so(open_chat):
+    chat = open_chat('loop:1', ROOMY)
+    fake_embeddings(chat)
+    add_document(chat)
+    chat.ask_and_wait('never finish')
+    assert chat.page.get_by_text('the answer may be incomplete').count() == 1
+    chat.load()
+    chat.open_saved()
+    assert chat.page.get_by_text('the answer may be incomplete').count() == 1
 
 
 def test_room_the_model_uses_for_thinking_is_counted(open_chat):

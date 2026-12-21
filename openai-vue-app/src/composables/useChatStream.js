@@ -34,6 +34,21 @@ const throwIfFailed = (event, state) => {
     }
 }
 
+// A tool result can prompt another tool call. Cap the chain so a model that keeps
+// asking cannot spin here indefinitely.
+const MAX_TOOL_ROUNDS = 8
+
+// After that the model keeps its tools for this many rounds, but every call is
+// refused. A server only recognises calls to tools it was given: without them, a
+// model that still wants to search writes the call into its answer.
+const MAX_REFUSED_ROUNDS = 2
+
+const SEARCHING_IS_OVER =
+    'No searches are left for this question. Do not call any more tools. Finish everything the user asked for now, with what you already have, and say what you could not check.'
+
+// What such a call looks like, in the formats of common local models.
+const WRITTEN_CALL = /<tool_call>|<\|tool_call|<function=|\[TOOL_CALLS\]/
+
 export const createEmptyStats = () => ({
     inputTokens: 0,
     outputTokens: 0,
@@ -180,6 +195,7 @@ export const useChatStream = () => {
                 recordRound(parsed.response, state)
                 state.responseId = parsed.response?.id || null
                 state.toolMessage = parsed.response?.toolMessage || null
+                state.ignoredCalls = parsed.response?.ignoredCalls === true
                 state.webSearches += (parsed.response?.output || []).filter(
                     (item) => item?.type === 'web_search_call',
                 ).length
@@ -196,10 +212,6 @@ export const useChatStream = () => {
             }
         }
     }
-
-    // A tool result can prompt another tool call. Cap the chain so a model
-    // that keeps asking cannot spin here indefinitely.
-    const MAX_TOOL_ROUNDS = 5
 
     // Resolves with the accumulated text and stats. An abort is not an error:
     // whatever streamed before the stop is kept and returned with
@@ -240,6 +252,7 @@ export const useChatStream = () => {
             functionCalls: [],
             webSearches: 0,
             toolMessage: null,
+            ignoredCalls: false,
             roundStartedAt: Date.now(),
             stats: createEmptyStats(),
         }
@@ -257,7 +270,8 @@ export const useChatStream = () => {
         let previousResponseId = null
         const toolMessages = []
         let toolRounds = 0
-        let searchingEnded = false
+        let refusedRounds = 0
+        let outOfRoom = false
 
         try {
             signal?.throwIfAborted()
@@ -266,10 +280,11 @@ export const useChatStream = () => {
                 state.functionCalls = []
                 state.completed = false
 
-                // Out of rounds or room: without its tools the model has to
-                // answer from what it has already found.
-                const mustAnswer =
-                    toolMessages.length > 0 && (searchingEnded || toolRounds >= MAX_TOOL_ROUNDS)
+                // The last resort: without its tools the model has to answer from
+                // what it has already found. Refusals take room as well, so there
+                // are none once that has run out.
+                const mustAnswer = outOfRoom || refusedRounds >= MAX_REFUSED_ROUNDS
+                const roundStart = state.text.length
 
                 const res = await fetch('/api/chat', {
                     method: 'POST',
@@ -346,8 +361,18 @@ export const useChatStream = () => {
 
                 const calls = state.functionCalls
 
-                // No tool call means the model is done talking.
-                if (!calls.length || !onToolCall || toolRounds >= MAX_TOOL_ROUNDS) {
+                // No tool call means the model is done talking, except on the last
+                // round, where it may have wanted one.
+                if (!calls.length || !onToolCall || mustAnswer) {
+                    if (
+                        mustAnswer &&
+                        (calls.length ||
+                            state.ignoredCalls ||
+                            WRITTEN_CALL.test(state.text.slice(roundStart)))
+                    ) {
+                        state.stats.unfinished = true
+                    }
+
                     return {
                         text: state.text,
                         stats: state.stats,
@@ -358,10 +383,14 @@ export const useChatStream = () => {
                     }
                 }
 
-                toolRounds += 1
+                const isRefused = toolRounds >= MAX_TOOL_ROUNDS
+                if (isRefused) refusedRounds += 1
+                else toolRounds += 1
+
                 if (state.toolMessage && onToolRound?.(state.toolMessage) === false) {
-                    searchingEnded = true
+                    outOfRoom = true
                 }
+                const isLastSearch = outOfRoom || toolRounds >= MAX_TOOL_ROUNDS
 
                 // Every call is answered, including ones that throw: a
                 // function_call without its output is a malformed round and the
@@ -372,10 +401,16 @@ export const useChatStream = () => {
                     let output
 
                     try {
+                        if (isRefused) throw new Error(SEARCHING_IS_OVER)
                         const args = call.arguments ? JSON.parse(call.arguments) : {}
                         output = await onToolCall(call.name, args, controller.signal)
                     } catch (err) {
                         output = { ok: false, error: err.message || 'Tool call failed' }
+                    }
+
+                    // Said along with the last results, so that the model can plan for it.
+                    if (isLastSearch && !isRefused && call === calls.at(-1)) {
+                        output = { ...output, notice: SEARCHING_IS_OVER }
                     }
 
                     outputs.push({
