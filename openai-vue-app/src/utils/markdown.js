@@ -1,4 +1,4 @@
-import { marked } from 'marked'
+import { marked, Renderer } from 'marked'
 
 import { normalizeLanguage } from '@/utils/languages.js'
 
@@ -170,6 +170,11 @@ export const renderer = {
 
         // Escape rather than emit. The model's output is not trusted markup.
         return escapeHtml(htmlStr)
+    },
+
+    // In a box of its own, so that a wide table scrolls instead of leaving the bubble.
+    table(token) {
+        return `<div class="table-scroll">${Renderer.prototype.table.call(this, token)}</div>\n`
     },
 
     link(href, title, text) {

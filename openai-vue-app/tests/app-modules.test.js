@@ -125,3 +125,12 @@ test('a bare line break is the only HTML an answer can use', async () => {
     assert.match(finalizeMarkdown('Use `<br>` here'), /<code>&lt;br&gt;<\/code>/)
     assert.match(finalizeMarkdown('```html\n<br>\n```'), /&lt;br&gt;/)
 })
+
+test('a table gets a box to scroll in and keeps its alignment', async () => {
+    const { finalizeMarkdown } = await vite.ssrLoadModule('/src/utils/markdown.js')
+    const html = finalizeMarkdown('Before\n\n| a | `n` |\n|---|---:|\n| <b> | 1 |\n\nAfter')
+
+    assert.match(html, /<div class="table-scroll"><table>[^]*<\/table>\s*<\/div>\s*<p>After/)
+    assert.match(html, /<th align="right"><code>n<\/code><\/th>/)
+    assert.match(html, /<td>&lt;b&gt;<\/td>/)
+})

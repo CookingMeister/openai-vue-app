@@ -4592,6 +4592,55 @@ pre[class*="language-"] {
     position: relative;
 }
 
+/* Tables */
+.message-content .table-scroll {
+    width: fit-content;
+    max-width: 100%;
+    margin: 0.75rem 0;
+    overflow-x: auto;
+    border: 1px solid var(--border-color);
+    border-radius: 0.375rem;
+}
+
+.message-content th,
+.message-content td {
+    min-width: 3.5rem;
+    padding: 0.5rem 0.75rem;
+    vertical-align: top;
+}
+
+.message-content th {
+    background-color: var(--bg-tertiary);
+    /* Closes the faint gap that a scaled display leaves between two cells. */
+    box-shadow: 1px 0 var(--bg-tertiary);
+    font-weight: 600;
+    vertical-align: middle;
+}
+
+/* Centres the capitals, as the space in the line around them is uneven. The padding
+   makes up for the part of the line that this cuts off. */
+@supports (text-box: trim-both cap alphabetic) {
+    .message-content th {
+        padding-block: 0.875rem;
+        text-box: trim-both cap alphabetic;
+    }
+}
+
+.message-content td {
+    border-top: 1px solid var(--border-color);
+    color: var(--text-table);
+}
+
+/* Bootstrap sets the alignment of title cells, which wins over the attribute that
+   Markdown's own alignment becomes. */
+.message-content th[align="right"] {
+    text-align: right;
+}
+
+.message-content th[align="center"] {
+    text-align: center;
+}
+
 /* Message paragraphs and headings */
 .message-content p {
     margin: 0.25rem;
