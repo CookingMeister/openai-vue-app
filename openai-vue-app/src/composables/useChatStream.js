@@ -211,6 +211,10 @@ export const useChatStream = () => {
         ollamaBudget,
         think,
         reasoning = null,
+        // Of the persona. Left out, the server uses its default persona and the model
+        // its own sampling.
+        systemPrompt,
+        sampling,
         useWebSearch = false,
         enableDocumentSearch = false,
         docContext = '',
@@ -277,6 +281,8 @@ export const useChatStream = () => {
                         ollamaBudget,
                         think,
                         reasoning,
+                        systemPrompt,
+                        sampling,
                         useWebSearch: useWebSearch && !mustAnswer,
                         enableDocumentSearch: enableDocumentSearch && !mustAnswer,
                         toolMessages: toolMessages.length ? toolMessages : undefined,

@@ -109,3 +109,19 @@ stopped here
     const flat = { title: 'Old', messages: [{ role: 'user', content: '````md\n```\n````' }] }
     assert.equal(conversationToMarkdown(flat), '# Old\n\n## You\n\n````md\n```\n````\n')
 })
+
+test('a bare line break is the only HTML an answer can use', async () => {
+    const { finalizeMarkdown } = await vite.ssrLoadModule('/src/utils/markdown.js')
+
+    const table = finalizeMarkdown('| a |\n|---|\n| `/x`<br>/y<BR />/z |')
+    assert.match(table, /<td><code>\/x<\/code><br>\/y<br>\/z<\/td>/)
+
+    for (const tag of ['<br onclick=alert(1)>', '<br/onload=x>', '<b>', '<img src=x onerror=x>', '</br>']) {
+        const html = finalizeMarkdown(`one ${tag} two`)
+        assert.doesNotMatch(html, /<(br|b|img|\/br)\b/i, tag)
+        assert.match(html, /one &lt;/, tag)
+    }
+
+    assert.match(finalizeMarkdown('Use `<br>` here'), /<code>&lt;br&gt;<\/code>/)
+    assert.match(finalizeMarkdown('```html\n<br>\n```'), /&lt;br&gt;/)
+})

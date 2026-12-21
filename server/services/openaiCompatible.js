@@ -438,7 +438,10 @@ const partsReader = (profile) =>
         }
     }
 
-export const streamCompatible = (res, { provider, model, messages, maxTokens, think, tools }) => {
+export const streamCompatible = (
+    res,
+    { provider, model, messages, maxTokens, think, tools, sampling },
+) => {
     const profile = findProfile(provider)
 
     return streamAnswer(res, {
@@ -457,6 +460,7 @@ export const streamCompatible = (res, { provider, model, messages, maxTokens, th
                     think,
                     tools,
                     maxTokens,
+                    ...sampling,
                     stream: true,
                     stream_options: { include_usage: true },
                 },

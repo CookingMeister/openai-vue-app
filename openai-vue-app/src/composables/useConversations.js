@@ -100,7 +100,10 @@ export const useConversations = () => {
     // on screen, so switching away from an arm and back finds it intact. The
     // fallback title reads the selected path, which is the first prompt the
     // user would recognise as this chat.
-    const saveConversation = async (tree, { titleOverride = null, titleGenerated = false } = {}) => {
+    const saveConversation = async (
+        tree,
+        { personaId, titleOverride = null, titleGenerated = false } = {},
+    ) => {
         if (!currentConversationId.value) {
             currentConversationId.value = Date.now().toString()
         }
@@ -115,6 +118,7 @@ export const useConversations = () => {
                 existing?.title ||
                 getFallbackConversationTitle(pathFromStoredTree(tree)),
             titleGenerated: titleOverride ? !!titleGenerated : !!existing?.titleGenerated,
+            personaId: personaId ?? existing?.personaId,
             tree,
             createdAt: existing?.createdAt || now,
             updatedAt: now,
@@ -150,6 +154,15 @@ export const useConversations = () => {
             conversations.value.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
         }
 
+        await putConversation(conv)
+    }
+
+    // The choice of a persona alone, which does not make a chat more recent.
+    const setConversationPersona = async (id, personaId) => {
+        const conv = conversations.value.find((c) => c.id === id)
+        if (!conv) return
+
+        conv.personaId = personaId
         await putConversation(conv)
     }
 
@@ -276,6 +289,7 @@ export const useConversations = () => {
         loadConversations,
         saveConversation,
         renameConversation,
+        setConversationPersona,
         removeConversation,
         startNewConversation,
         persistImage,

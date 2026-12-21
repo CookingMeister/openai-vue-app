@@ -164,6 +164,10 @@ export const renderer = {
             htmlStr = String(htmlToken || '')
         }
 
+        // The only way to break a line within a table cell, and harmless as long as
+        // the tag is bare. What is emitted is ours, not the model's text.
+        if (/^<br\s*\/?>$/i.test(htmlStr.trim())) return '<br>'
+
         // Escape rather than emit. The model's output is not trusted markup.
         return escapeHtml(htmlStr)
     },

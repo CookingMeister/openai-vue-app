@@ -6,15 +6,15 @@ import {
     REASONING_LABELS,
     modelsInOrder,
 } from '../config/models.js'
-import { SYSTEM_PROMPT } from '../config/systemPrompt.js'
+import { MAX_SYSTEM_PROMPT_CHARS, SAMPLING_SETTINGS } from '../config/personas.js'
+import { APP_RULES, BUILT_IN_PERSONAS } from '../config/systemPrompt.js'
 import { limits, profiles } from './ollama.js'
 import { compatibleProfiles } from './openaiCompatible.js'
 import { estimateTokens } from '../utils/tokens.js'
 
-// The prompt itself stays on the server; the client only needs to know what it
-// costs so history budgeting can reserve room for it. Computed once at load --
-// the prompt is a module constant and cannot change at runtime.
-const SYSTEM_PROMPT_TOKENS = estimateTokens(SYSTEM_PROMPT)
+// Computed once at load -- the rules are a module constant and cannot change at
+// runtime.
+const APP_RULES_TOKENS = estimateTokens(APP_RULES)
 
 // defaultMax and contextWindow are sent because the client budgets history
 // against them (see useTokens.getHistoryTokenBudget). tokenField is not: which
@@ -51,7 +51,11 @@ const getRegistry = () => ({
     models: modelsInOrder().map(toClientModel),
     defaultModelKey: DEFAULT_MODEL_KEY,
     historyTokenCap: HISTORY_TOKEN_CAP,
-    systemPromptTokens: SYSTEM_PROMPT_TOKENS,
+    personas: BUILT_IN_PERSONAS,
+    // Only to show. The server adds them itself, and the client reserves room for them.
+    appRules: APP_RULES,
+    appRulesTokens: APP_RULES_TOKENS,
+    personaLimits: { prompt: MAX_SYSTEM_PROMPT_CHARS, sampling: SAMPLING_SETTINGS },
     reasoningLabels: REASONING_LABELS,
     reasoningOptions: REASONING_OPTIONS,
     count: Object.keys(MODELS).length,
