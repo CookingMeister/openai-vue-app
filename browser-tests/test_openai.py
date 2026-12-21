@@ -119,3 +119,25 @@ def test_image_that_is_gone_is_not_an_empty_bubble(open_chat):
     chat.load()
     chat.open_saved()
     assert chat.answers()[0]
+
+
+def test_next_prompt_changes_the_image_picked_for_editing(open_chat):
+    chat = open_chat()
+    sent = []
+
+    def edited(route):
+        sent.append(route.request.post_data_buffer)
+        route.fulfill(json={'b64_json': PICTURE})
+
+    chat.page.route(GENERATE, lambda route: route.fulfill(json={'b64_json': PICTURE}))
+    chat.page.route('**/api/image/edit-image', edited)
+    ask_for_image(chat)
+    chat.page.get_by_role('button', name='Edit image', exact=True).click()
+    assert chat.page.locator('.chat-image.is-editing').count() == 1
+    assert 'Describe the change' in chat.page.locator('.message-input').get_attribute('placeholder')
+
+    chat.ask('make it blue')
+    chat.page.locator('.chat-image').nth(1).wait_for()
+    assert len(sent) == 1 and b'make it blue' in sent[0]
+    assert chat.page.locator('.user-message').last.inner_text() == 'Edit image: make it blue'
+    chat.page.locator('.chat-image.is-editing').wait_for(state='detached')

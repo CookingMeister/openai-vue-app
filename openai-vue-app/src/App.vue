@@ -308,16 +308,16 @@
                                             <a :href="msg.imageUrl" target="_blank" rel="noopener"
                                                 v-bs-tooltip="'Open full size in a new tab'">
                                                 <img :src="msg.imageUrl" :alt="msg.imagePrompt || ''"
-                                                    class="img-fluid rounded shadow-sm chat-image" />
+                                                    :class="['img-fluid', 'rounded', 'shadow-sm', 'chat-image', editingImage?.id === msg.imageId ? 'is-editing' : '']" />
                                             </a>
 
-                                            <!-- Refine button (left of download button): aims the next
+                                            <!-- Edit button (left of download button): aims the next
                                                  composer prompt at this image. -->
                                             <button class="btn btn-outline-secondary img-download-btn px-2"
                                                 style="position: absolute; top: 8px; right: 48px; opacity: 0.8; z-index: 21;"
                                                 @click="beginImageEdit(msg.imageInfo)" :disabled="!msg.imageUrl"
-                                                v-bs-tooltip="'Refine this image'">
-                                                <i class="bi bi-arrow-repeat"></i>
+                                                aria-label="Edit image" v-bs-tooltip="'Edit image'">
+                                                <i class="bi bi-pencil"></i>
                                             </button>
 
                                             <!-- Download button: -->
@@ -600,7 +600,7 @@
                                         @click="clearPromptMode">&times;</button>
                                 </span>
                                 <span v-if="editingImage" class="pill" data-kind="image-edit">
-                                    <span class="pill-icon"><i class="bi bi-arrow-repeat"></i></span>
+                                    <span class="pill-icon"><i class="bi bi-pencil"></i></span>
                                     <span class="pill-label">Editing image</span>
                                     <button type="button" class="close" aria-label="Stop editing this image"
                                         @click="clearImageEdit">&times;</button>
@@ -949,7 +949,7 @@ const status = ref('Ready')
 const promptInput = ref(null)
 const chatContainer = ref(null)
 const isSending = ref(false)
-// The image a refine prompt applies to, or null when the composer generates.
+// The image an edit prompt applies to, or null when the composer generates.
 const editingImage = ref(null)
 const connectionStatus = ref('disconnected')
 
@@ -1092,7 +1092,7 @@ const PROMPT_MODES = { IMAGE: 'image', WEB_SEARCH: 'web-search' }
 const DEFAULT_PLACEHOLDER = 'Type your message ... (Shift+Enter for new line)'
 const SHORT_PLACEHOLDER = 'Type your message ...'
 const IMAGE_PLACEHOLDER = 'Describe your image ...'
-const IMAGE_EDIT_PLACEHOLDER = 'Describe the change ...'
+const IMAGE_EDIT_PLACEHOLDER = 'Describe the change, then press Send'
 
 const activePromptMode = ref(null)
 
@@ -1599,7 +1599,7 @@ function downloadImage(url, altText) {
 
 // A pending image bubble, carrying everything needed to run the same request
 // again. Without that record, Regenerate has no way to tell a generation from
-// a refinement and falls through to a chat turn, answering a picture with
+// an edit and falls through to a chat turn, answering a picture with
 // prose. `parentId` forks a new attempt beside an existing one.
 const appendImagePlaceholder = ({ label, prompt, op, instruction, sourceId, parentId }) =>
     appendNode(
@@ -1619,7 +1619,7 @@ const appendImagePlaceholder = ({ label, prompt, op, instruction, sourceId, pare
     )
 
 // Fills a pending bubble with the bytes that came back, stores them and saves.
-// Shared by generation, refinement and regeneration, which differ only in which
+// Shared by generation, editing and regeneration, which differ only in which
 // endpoint produced the blob.
 const settleImageMessage = async (botMsg, blob, prompt) => {
     const imageId = Date.now().toString(36)
@@ -1691,7 +1691,7 @@ function requestImage(prompt) {
 // on. An error sets msg.html, which ends the wait as much as an image does.
 const isImagePending = (msg) => !!msg.isImage && !msg.imageUrl && !msg.html
 
-// Refining is an ordinary prompt: the button only says which image it applies
+// Editing is an ordinary prompt: the button only says which image it applies
 // to, then the textarea is used exactly as it is for anything else.
 function beginImageEdit(imageInfo) {
     if (!imageInfo) return
@@ -1715,7 +1715,7 @@ async function runImageEdit(botMsg, instruction, prompt, source) {
     scrollToBottom()
     isSending.value = true
     connectionStatus.value = 'connecting'
-    status.value = 'Refining image...'
+    status.value = 'Editing image...'
 
     try {
         const sourceBlob = source?.blob || (source?.id ? await getImageBlob(source.id) : null)
@@ -1733,7 +1733,7 @@ async function runImageEdit(botMsg, instruction, prompt, source) {
 }
 
 async function requestImageEdit(instruction, target) {
-    // The stored prompt keeps the subject from the image being refined, so a
+    // The stored prompt keeps the subject from the image being edited, so a
     // caption and a download filename still say what the picture is after
     // several passes -- the instruction alone ("make it snow") would not.
     const composedPrompt = target?.prompt
@@ -1741,19 +1741,19 @@ async function requestImageEdit(instruction, target) {
         : instruction
 
     appendNode({
-        content: `Refine image: ${instruction}`,
+        content: `Edit image: ${instruction}`,
         html: '',
         role: 'user',
         timestamp: Date.now(),
     })
 
     const botMsg = appendImagePlaceholder({
-        label: 'Refining image...',
+        label: 'Editing image...',
         prompt: composedPrompt,
         op: 'edit',
         instruction,
         // The bytes are found by id when the edit runs, so a regeneration much
-        // later can still reach the picture this was refined from.
+        // later can still reach the picture this was made from.
         sourceId: target?.id,
     })
 
@@ -1767,11 +1767,11 @@ async function requestImageEdit(instruction, target) {
 }
 
 // Regenerating an image repeats the request that produced it -- a generation
-// from the same prompt, a refinement from the same instruction against the same
+// from the same prompt, an edit from the same instruction against the same
 // source image -- rather than asking the chat model about it.
 //
 // An image with no recorded imageOp falls back to a generation from the
-// caption, which for a refinement is the subject and the instruction run
+// caption, which for an edit is the subject and the instruction run
 // together. That still produces a picture.
 async function retryImageMessage(botMsg, userMsg) {
     if (isLocal.value) {
@@ -1782,14 +1782,14 @@ async function retryImageMessage(botMsg, userMsg) {
     const isEdit = botMsg.imageOp === 'edit'
 
     if (isEdit && !botMsg.imageSourceId) {
-        showToast('The image this was refined from is no longer available.', { type: 'warning' })
+        showToast('The image this was made from is no longer available.', { type: 'warning' })
         return
     }
 
     const prompt = botMsg.imagePrompt || userMsg.content
 
     const fresh = appendImagePlaceholder({
-        label: isEdit ? 'Refining image...' : 'Generating image...',
+        label: isEdit ? 'Editing image...' : 'Generating image...',
         prompt,
         op: isEdit ? 'edit' : 'generate',
         instruction: botMsg.imageInstruction,
@@ -4822,6 +4822,12 @@ pre[class*="language-"] {
     height: auto;
     border-radius: 7px;
     cursor: zoom-in;
+}
+
+/* The one the next prompt will change. */
+.chat-image.is-editing {
+    outline: 2px solid var(--bg-bot);
+    outline-offset: 2px;
 }
 
 .image-caption {

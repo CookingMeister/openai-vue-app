@@ -38,7 +38,7 @@ test('an image is generated with a current model and only known settings', async
     assert.equal(body.quality, 'high')
 })
 
-test('a refinement sends the image, the instruction and the settings', async (t) => {
+test('an edit sends the image, the instruction and the settings', async (t) => {
     const post = t.mock.method(axios, 'post', async () => reply)
     const image = { buffer: Buffer.from('pixels'), originalname: 'image.png', mimetype: 'image/png' }
     await images.editImage(image, 'make it red', { size: '1536x1024', quality: 'low' })
