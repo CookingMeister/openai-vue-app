@@ -301,6 +301,7 @@
                             <div
                                 :class="['message-bubble', msg.role === 'user' ? 'user-message' : 'bot-message', 'p-3', 'rounded', msg.streaming ? 'streaming' : '']">
                                 <template v-if="msg.role === 'bot'">
+                                    <StreamingBorder :active="!!msg.streaming && !!msg.content && !msg.isImage" />
                                     <div>
                                         <div v-if="msg.isImage && msg.imageUrl"
                                             class="img-block-wrapper position-relative d-inline-block mb-2">
@@ -356,11 +357,8 @@
                                                     <span class="typing-dot" aria-hidden="true"></span>
                                                 </output>
                                             </div>
-                                            <template v-else>
-                                                <div class="typing-shimmer" aria-hidden="true"></div>
-                                                <div class="message-content small"
-                                                    v-stream-markdown="msg.content"></div>
-                                            </template>
+                                            <div v-else class="message-content small"
+                                                v-stream-markdown="msg.content"></div>
                                         </template>
                                         <div v-else class="message-content small" v-html="msg.html" v-code-enhance></div>
                                         <div v-if="msg.stats?.truncated || msg.retryWithoutThinking"
@@ -909,6 +907,7 @@ import ConnectionSettings from '@/components/ConnectionSettings.vue'
 import PersonaSettings from '@/components/PersonaSettings.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import SurfacePopover from '@/components/SurfacePopover.vue'
+import StreamingBorder from '@/components/StreamingBorder.vue'
 
 // --- State ---
 const input = ref('')
@@ -1166,7 +1165,7 @@ const paintStream = (el, text, { force = false } = {}) => {
     if (!force && now - (lastStreamRender.get(el) || 0) < STREAM_RENDER_INTERVAL_MS) return
 
     lastStreamRender.set(el, now)
-    renderStreamingMarkdown(el, text ?? '')
+    enhanceCodeBlocks(el, renderStreamingMarkdown(el, text ?? ''))
 }
 
 const vStreamMarkdown = {
@@ -2858,7 +2857,9 @@ const toggleStats = (msg, trigger) => {
 }
 
 // --- Code Block Enhancement (Prism + Copy) ---
-function enhanceCodeBlocks(el) {
+// Blocks inside `growing`, the nodes a stream is still writing, get their frame but
+// no colours yet: highlighting replaces the text node the stream appends to.
+function enhanceCodeBlocks(el, growing = []) {
     if (!el) return
     el.querySelectorAll('pre code').forEach((codeEl) => {
         const pre = codeEl.closest('pre')
@@ -2901,6 +2902,8 @@ function enhanceCodeBlocks(el) {
         pre.parentNode?.insertBefore(wrapper, pre)
         wrapper.appendChild(header)
         wrapper.appendChild(pre)
+
+        if (growing.some((node) => node.contains(codeEl))) return
 
         // Grammar is fetched on demand, so this resolves after a network
         // round trip for a language not seen before.
@@ -3962,11 +3965,22 @@ main.flex-fill,
     **************************************************************/
 /* Applied for the whole streaming lifetime, dots included: the min-width below
    depends on it, and without that the bubble collapses and the dots pile up.
-   The shimmer element is what waits for the first token. overflow:hidden keeps
-   the gradient inside the bubble's rounded edge. */
+   The border light is what waits for the first token. */
 .bot-message.streaming {
     position: relative;
     overflow: hidden;
+}
+
+/* What a finished answer gains eases in while the border light, which outlives the
+   stream by the length of its fade, goes out. */
+.bot-message:has(> .streaming-border) :is(.message-actions, .response-citations, .web-search-note) {
+    animation: easeIn 0.7s ease-out;
+}
+
+@keyframes easeIn {
+    from {
+        opacity: 0;
+    }
 }
 
 /* Gives the typing dots room before any text exists, and stops a one-word
@@ -3978,21 +3992,6 @@ main.flex-fill,
 .message-error {
     margin: 0.25rem;
     color: var(--text-danger);
-}
-
-.typing-shimmer {
-    position: absolute;
-    left: 0;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    pointer-events: none;
-    background: linear-gradient(120deg,
-            rgba(55, 65, 81, 0) 0%,
-            rgba(99, 102, 241, 0.15) 50%,
-            rgba(55, 65, 81, 0) 100%);
-    animation: shimmer 1.15s infinite linear;
-    z-index: 2;
 }
 
 /* Shown while waiting for the first token. An explicit three-column grid is
@@ -4049,24 +4048,8 @@ main.flex-fill,
     }
 }
 
-@keyframes shimmer {
-    0% {
-        transform: translateX(-90%);
-    }
-
-    100% {
-        transform: translateX(110%);
-    }
-}
-
-/* Both indicators are decorative; users who have asked for less motion get a
-   static bubble rather than a sweeping gradient. */
+/* The dots are decorative; users who have asked for less motion get still ones. */
 @media (prefers-reduced-motion: reduce) {
-    .typing-shimmer {
-        animation: none;
-        opacity: 0.35;
-    }
-
     .typing-dot {
         animation: none;
         opacity: 0.6;
