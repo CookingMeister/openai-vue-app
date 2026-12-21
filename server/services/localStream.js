@@ -139,14 +139,18 @@ export const streamAnswer = async (
                 emit({ type: 'response.output_text.delta', delta: part.text })
             }
 
-            if (useTools) toolCalls.push(...(part.toolCalls || []))
+            toolCalls.push(...(part.toolCalls || []))
 
             if (!part.done) continue
 
             const { reason, usage, timing } = part.done
 
             // A cut-off round may be missing calls, so it runs none.
-            const runsTools = toolCalls.length > 0 && reason !== 'length'
+            const runsTools = useTools && toolCalls.length > 0 && reason !== 'length'
+
+            console.info(
+                `[${logName}] finished: ${reason}, ${toolCalls.length} tool calls (${Date.now() - started}ms)`,
+            )
 
             if (hasText || runsTools) {
                 emit({
@@ -158,6 +162,8 @@ export const streamAnswer = async (
                         usage,
                         timing,
                         ...(runsTools ? toolRound({ text, thinking, toolCalls }) : {}),
+                        // Calls to tools that were not offered.
+                        ...(!useTools && toolCalls.length ? { ignoredCalls: true } : {}),
                     },
                 })
             } else {
