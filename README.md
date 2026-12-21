@@ -1,8 +1,36 @@
 # Vue AI App
 
-A self-hosted chat client for the OpenAI [Responses API](https://platform.openai.com/docs/api-reference/responses) and for models on your own [Ollama](https://ollama.com) or [Strata](https://github.com/RustingStudio/RustingStrata) server: streaming conversations, web search, image generation, and retrieval over your own documents — with the document index and chat history kept in your browser, and your API keys kept on your own server.
+A self-hosted chat client for the OpenAI [Responses API](https://platform.openai.com/docs/api-reference/responses) and for models on your own [Ollama](https://ollama.com) or [Strata](https://github.com/RustingStudio/RustingStrata) server: streaming conversations, web search, image generation, and retrieval over your own documents, with the document index and chat history kept in your browser, and your API keys kept on your own server.
 
 Vue 3 single-page app in front, small Express proxy behind. The browser never talks to OpenAI or a model server directly and never sees a key.
+
+## Contents
+
+- [Screenshot](#screenshot)
+- [Features](#features)
+  - [Chat](#chat)
+  - [Personas](#personas)
+  - [Branching](#branching)
+  - [Documents and retrieval](#documents-and-retrieval)
+  - [Images](#images)
+  - [Conversations](#conversations)
+- [Requirements](#requirements)
+- [Setup](#setup)
+  - [Who can call the API](#who-can-call-the-api)
+  - [Ollama (optional)](#ollama-optional)
+  - [Strata (optional)](#strata-optional)
+  - [File context](#file-context)
+  - [Document search](#document-search)
+  - [Web search with local models](#web-search-with-local-models)
+- [Scripts](#scripts)
+- [Dependency maintenance](#dependency-maintenance)
+- [Layout](#layout)
+- [API](#api)
+- [Configuration](#configuration)
+- [Data and privacy](#data-and-privacy)
+- [Notes and limits](#notes-and-limits)
+- [Future development](#future-development)
+- [License](#license)
 
 ## Screenshot
 
@@ -13,7 +41,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 ### Chat
 
 - Streaming responses rendered incrementally as markdown, with syntax-highlighted code blocks (Prism grammars fetched on demand) and a copy button per block
-- Model registry — GPT-5.1 through GPT-6.3 Astra — with per-model reasoning effort remembered across sessions
+- Model registry (GPT-5.1 through GPT-6.3 Astra) with per-model reasoning effort remembered across sessions
 - Web search when you switch it on: OpenAI's own for OpenAI models, [Exa](https://exa.ai) for local models. Answers list the pages they cite as links
 - Per-response stats: token counts, cached and reasoning tokens, time to first text, elapsed time, tokens/sec. Replies from Ollama and Strata add prompt reading and generation time as measured by the server, and Ollama's the model load; prompt speed appears when the server reports how much of the prompt came from its cache
 - A live context estimate for the next request, broken down by history, draft, documents and RAG
@@ -34,14 +62,14 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 - Any message with alternatives gets a `‹ 2/3 ›` switcher. Moving between versions swaps the whole conversation below that fork, and each fork remembers the arm you last looked at, so stepping away and back lands where you left off
 - The request context is rebuilt from the selected path alone: a turn taken on one branch never carries messages from a sibling arm
 - The whole tree is saved, along with a head pointer per conversation, so reopening a chat restores the branch you were on with the others still one click away
-- Deleting an exchange removes the prompt, every alternative answer to it, and everything below — the confirmation says how many messages that is. Deleting the last one removes the chat
+- Deleting an exchange removes the prompt, every alternative answer to it, and everything below. The confirmation says how many messages that is. Deleting the last one removes the chat
 - A conversation stored as a flat message list reads back as a single unbranched trunk and can be branched from there on
 
 ### Documents and retrieval
 
 - Attach a file as plain context: `.txt`, `.md`, `.log`, `.htm(l)`, `.pdf`, `.docx`, and common source-code extensions. It belongs to its chat and is sent with every question there, cut to what the chosen model has room for (see [File context](#file-context))
 - Or embed files into a browser-side vector store and let the model search them. Embeddings are made by Ollama on the machine running the server; the index lives in IndexedDB and is never uploaded
-- The model can call a `search_documents` tool mid-answer. The tool is *declared* on the server but *executed* in the browser, because that is where the index is — the call is streamed back, the client runs the search and returns the result on a follow-up request
+- The model can call a `search_documents` tool mid-answer. The tool is *declared* on the server but *executed* in the browser, because that is where the index is: the call is streamed back, the client runs the search and returns the result on a follow-up request
 - Answers cite the chunks they used, with source file and similarity score
 
 ### Images
@@ -51,7 +79,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 - Images render at a readable size in the transcript; click one to open the full-resolution version in a new tab
 - Refine any image you've generated: the button on it aims the composer at that image, and your next prompt becomes the edit instruction. The pill clears when you dismiss it or when the edit completes
 - Refinements go through `/v1/images/edits`, which re-renders the whole frame from your instruction rather than patching a region, so successive passes drift from the original. Captions and download names keep the original subject alongside each instruction
-- Regenerate on a picture repeats the request that made it — a generation from the same prompt, a refinement from the same instruction against the same source image — and the new attempt lands beside the old one as a branch
+- Regenerate on a picture repeats the request that made it (a generation from the same prompt, a refinement from the same instruction against the same source image), and the new attempt lands beside the old one as a branch
 - Images are stored as bytes in IndexedDB, in a separate object store so conversation records stay small
 
 ### Conversations
@@ -272,16 +300,16 @@ The browser reaches every service through these routes. An OpenAI model that is 
 
 Most of what you'd want to change lives in `server/config/`:
 
-- **`models.js`** — the registry. Each entry sets its output-token field, default cap, context window, and which reasoning efforts it accepts. `DEFAULT_MODEL_KEY` picks the startup model; `TITLE_MODEL` names the cheap model used for titles.
-- **`systemPrompt.js`** — the rules sent with every persona, and the built-in personas.
-- **`personas.js`** — the sampling settings a persona can have, with their limits.
-- **`contextInstructions.js`** — how the model is told to treat attached documents, retrieved passages and web results.
+- **`models.js`**: the registry. Each entry sets its output-token field, default cap, context window, and which reasoning efforts it accepts. `DEFAULT_MODEL_KEY` picks the startup model; `TITLE_MODEL` names the cheap model used for titles.
+- **`systemPrompt.js`**: the rules sent with every persona, and the built-in personas.
+- **`personas.js`**: the sampling settings a persona can have, with their limits.
+- **`contextInstructions.js`**: how the model is told to treat attached documents, retrieved passages and web results.
 
 RAG defaults (chunk size, overlap, top-k, similarity floor, token budget) are in `composables/useRag.js` and adjustable per session from the RAG settings dialog. Overrides persist in `localStorage`; bumping `RAG_PRESET_VERSION` discards stale ones.
 
 ## Data and privacy
 
-Conversations, attached files, generated images and document embeddings all live in your browser's IndexedDB (`PLBChatDB` and `embeddingsDB`), and personas in its `localStorage` — there is no database on the server and no user accounts. The server holds the API keys, forwards requests, and stores nothing.
+Conversations, attached files, generated images and document embeddings all live in your browser's IndexedDB (`PLBChatDB` and `embeddingsDB`), and personas in its `localStorage`. There is no database on the server and no user accounts. The server holds the API keys, forwards requests, and stores nothing.
 
 Chat history, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Image requests go to OpenAI. With Web Search on, a local model's search terms and the addresses of the pages it opens go to Exa; the model writes those terms from your messages. Embedding happens on the machine running the server, but the passages that match a question, and the names of the files searched, go to the provider answering it. Clearing site data deletes the local history irreversibly.
 
@@ -289,7 +317,7 @@ Chat history, attached text and title prompts go to the selected provider. Switc
 
 - **No authentication.** Anyone who reaches the server can spend your API credits, so keep it on localhost or put a proxy in front of it before exposing it.
 - The edit endpoint accepts an optional mask, which would confine changes to one region. The app never sends one, so the plumbing is there but unused; region editing would need a brush UI producing a same-size PNG with alpha.
-- mammoth (for `.docx`) and Prism grammars load from a CDN on first use rather than being bundled — the app needs network access for those features the first time. Both are pinned by version; the mammoth script is also checked against an SRI hash.
+- mammoth (for `.docx`) and Prism grammars load from a CDN on first use rather than being bundled, so the app needs network access for those features the first time. Both are pinned by version; the mammoth script is also checked against an SRI hash.
 - PDFs are read with [PDF.js](https://mozilla.github.io/pdf.js/) from npm (`pdfjs-dist`), so `npm audit` covers it. The build puts it in files of its own, loaded with the first PDF, and its character maps in `dist/pdfjs-cmaps/`. Those are needed for Chinese, Japanese and Korean PDFs that do not embed their fonts. PDF.js supports current browsers only, and a web server for `dist/` has to send `.mjs` files as JavaScript. A scanned PDF without a text layer has no text to read.
 - Document extraction regression tests use Node's test runner and jsdom. Run `npm test --prefix openai-vue-app`; they cover HTML titles, text boundaries, nested lists/tables, code formatting and content preservation through chunk preparation, without calling OpenAI. PDFs are covered by the browser tests, with the real PDF.js.
 - Re-embed previously indexed HTML files to apply extraction improvements, and files with little whitespace, such as compact JSON or Chinese text, to have them split into chunks of the right size. Existing stored chunks are not rebuilt automatically.
@@ -300,25 +328,25 @@ Planned, in rough order of priority. None of it is built yet.
 
 ### Next
 
-1. **Backup and restore** — save all chats and personas to a file and load them back. They exist only in one browser, so clearing its data loses them.
-2. **Basalt** — one more provider, next to Ollama and Strata.
+1. **Backup and restore**: save all chats and personas to a file and load them back. They exist only in one browser, so clearing its data loses them.
+2. **Basalt**: one more provider, next to Ollama and Strata.
 
 ### Everyday use
 
-3. **Continue a cut-off answer** — pick up where a reply stopped at the output limit, instead of regenerating it.
-4. **Chat search and folders** — search first, then folders to group chats.
+3. **Continue a cut-off answer**: pick up where a reply stopped at the output limit, instead of regenerating it.
+4. **Chat search and folders**: search first, then folders to group chats.
 
 ### Working with models
 
-5. **What was sent** — show the exact system prompt, history and settings behind an answer.
-6. **Side-by-side answers** — put one question to two models and compare. Two models on the same local server may have to take turns.
+5. **What was sent**: show the exact system prompt, history and settings behind an answer.
+6. **Side-by-side answers**: put one question to two models and compare. Two models on the same local server may have to take turns.
 
 ### Display
 
-7. **Copy table button** — like the one on code blocks.
-8. **Mermaid diagrams** — draw diagrams that a model writes as text. Needs a library.
-9. **LaTeX maths** — draw formulas, with KaTeX for instance. Needs a library, and the rule that tells models not to use LaTeX has to go.
+7. **Copy table button**: like the one on code blocks.
+8. **Mermaid diagrams**: draw diagrams that a model writes as text. Needs a library.
+9. **LaTeX maths**: draw formulas, with KaTeX for instance. Needs a library, and the rule that tells models not to use LaTeX has to go.
 
 ## License
 
-MIT © Shawn Meister — see [LICENSE](LICENSE).
+MIT © Shawn Meister. See [LICENSE](LICENSE).
