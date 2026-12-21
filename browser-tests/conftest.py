@@ -56,7 +56,7 @@ def services(tmp_path_factory):
         (FAKE_PORT, ['fake-services.mjs'], {'FAKE_PORT': str(FAKE_PORT)}, 'fake-services'),
         (
             BACKEND_PORT,
-            ['--import', f'{SERVERS}/only-fakes.mjs', '../../server/index.js'],
+            ['--import', (SERVERS / 'only-fakes.mjs').as_uri(), '../../server/index.js'],
             {**BACKEND_ENV, 'FAKE_URL': FAKE_URL},
             'backend',
         ),
