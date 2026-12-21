@@ -34,6 +34,29 @@ const authHeaders = () => ({
 const upstreamError = (response) =>
     response.data?.error?.message || `Image request failed (${response.status})`
 
+// The settings are the ones OpenAI used, which with "auto" only it knows.
+const readImage = ({ status, data }, prompt) => {
+    if (status >= 400) {
+        throw new Error(upstreamError({ status, data }))
+    }
+
+    const item = data?.data?.[0]
+
+    if (!item?.b64_json) {
+        throw new Error('No image returned.')
+    }
+
+    return {
+        b64_json: item.b64_json,
+        format: IMAGE_FORMAT,
+        prompt,
+        model: data.model ?? IMAGE_MODEL,
+        size: data.size,
+        quality: data.quality,
+        usage: data.usage,
+    }
+}
+
 const generateImage = async (prompt, { size, quality } = {}) => {
     const response = await axios.post(
         GENERATION_URL,
@@ -51,21 +74,7 @@ const generateImage = async (prompt, { size, quality } = {}) => {
         },
     )
 
-    if (response.status >= 400) {
-        throw new Error(upstreamError(response))
-    }
-
-    const item = response.data?.data?.[0]
-
-    if (!item?.b64_json) {
-        throw new Error('No image returned.')
-    }
-
-    return {
-        b64_json: item.b64_json,
-        format: IMAGE_FORMAT,
-        prompt,
-    }
+    return readImage(response, prompt)
 }
 
 // Reworks the whole frame, which is what the "iterate on this image" flow wants.
@@ -91,21 +100,7 @@ const editImage = async (image, prompt, { size, quality } = {}) => {
         maxContentLength: Infinity,
     })
 
-    if (response.status >= 400) {
-        throw new Error(upstreamError(response))
-    }
-
-    const item = response.data?.data?.[0]
-
-    if (!item?.b64_json) {
-        throw new Error('No image returned.')
-    }
-
-    return {
-        b64_json: item.b64_json,
-        format: IMAGE_FORMAT,
-        prompt,
-    }
+    return readImage(response, prompt)
 }
 
 export default {

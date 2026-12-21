@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import axios from '../../server/node_modules/axios/index.js'
 import images from '../../server/services/imageService.js'
+import { createImageStats, statsRows } from '../src/utils/responseStats.js'
 import { IMAGE_QUALITIES, IMAGE_SIZES } from '../src/composables/useImageSettings.js'
 
 const reply = { status: 200, data: { data: [{ b64_json: 'aGk=' }] } }
@@ -51,6 +52,23 @@ test('an edit sends the image, the instruction and the settings', async (t) => {
     }
     assert.match(sent, /name="image"; filename="image.png"\r\nContent-Type: image\/png\r\n\r\npixels/)
     assert.doesNotMatch(sent, /name="mask"/)
+})
+
+test('the stats show what OpenAI used and counted, and leave out what it did not say', async (t) => {
+    const usage = { input_tokens: 1050, output_tokens: 2000, input_tokens_details: { image_tokens: 1040, text_tokens: 10 } }
+    const data = { ...reply.data, model: 'gpt-image-x', size: '1536x864', quality: 'low', usage }
+    t.mock.method(axios, 'post', async () => ({ status: 200, data }))
+    const rows = (response) =>
+        Object.fromEntries(statsRows(createImageStats(response, Date.now() - 3000)).flat().map((r) => [r.label, r.value]))
+
+    const full = rows(await images.generateImage('a boat', { size: 'auto' }))
+    assert.deepEqual(full, {
+        Model: 'GPT-image-x', Size: '1536 × 864', Quality: 'Low',
+        'Input tokens': (1050).toLocaleString(), 'Output tokens': (2000).toLocaleString(),
+        'Source image tokens': (1040).toLocaleString(), 'Total tokens': (3050).toLocaleString(),
+        'Time to complete': '3.0s',
+    })
+    assert.deepEqual(Object.keys(rows({ model: 'gpt-image-x' })), ['Model', 'Time to complete'])
 })
 
 test('the reason OpenAI gives for a failure reaches the user', async (t) => {

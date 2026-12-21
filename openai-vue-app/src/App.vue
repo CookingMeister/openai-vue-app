@@ -878,7 +878,7 @@ import { markdownToHtml, finalizeMarkdown, escapeHtml } from '@/utils/markdown.j
 import { highlightElement } from '@/utils/prism.js'
 import { renderStreamingMarkdown, resetStreamingRender } from '@/utils/streamingMarkdown.js'
 import { messageCopyText, writeClipboard } from '@/utils/clipboard.js'
-import { statsRows } from '@/utils/responseStats.js'
+import { createImageStats, statsRows } from '@/utils/responseStats.js'
 import { base64ToBlob, toFileName, clickDownloadLink, IMAGE_FORMAT, IMAGE_MIME } from '@/utils/image.js'
 import { conversationToMarkdown } from '@/utils/exportMarkdown.js'
 
@@ -1522,17 +1522,7 @@ function scrollToBottom() {
 // The server returns base64, never a hosted url. Decode to a Blob up front:
 // it is what gets stored, rendered and re-edited, and it is ~33% smaller than
 // the base64 it arrived as.
-async function generateImage(prompt) {
-    const response = await fetch('/api/image/generate-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            prompt,
-            size: imageSettings.size,
-            quality: imageSettings.quality,
-        })
-    })
-
+async function readImageResponse(response, startTime) {
     if (!response.ok) {
         const errorData = await response.json().catch(() => ({}))
         throw new Error(errorData.error || `HTTP ${response.status}`)
@@ -1543,8 +1533,23 @@ async function generateImage(prompt) {
 
     return {
         blob: base64ToBlob(data.b64_json, IMAGE_MIME),
-        prompt,
+        stats: createImageStats(data, startTime),
     }
+}
+
+async function generateImage(prompt) {
+    const startTime = Date.now()
+    const response = await fetch('/api/image/generate-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            prompt,
+            size: imageSettings.size,
+            quality: imageSettings.quality,
+        })
+    })
+
+    return readImageResponse(response, startTime)
 }
 
 // ----------- Image edits -----------
@@ -1554,6 +1559,7 @@ async function generateImage(prompt) {
 async function generateImageEdit(sourceBlob, prompt) {
     if (!sourceBlob) throw new Error('No source image to edit.')
 
+    const startTime = Date.now()
     const formData = new FormData()
     formData.append('image', sourceBlob, 'image.png')
     formData.append('prompt', prompt)
@@ -1565,18 +1571,7 @@ async function generateImageEdit(sourceBlob, prompt) {
         body: formData
     })
 
-    if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}))
-        throw new Error(errorData.error || `HTTP ${response.status}`)
-    }
-
-    const data = await response.json()
-    if (!data.b64_json) throw new Error('No image returned.')
-
-    return {
-        blob: base64ToBlob(data.b64_json, IMAGE_MIME),
-        prompt,
-    }
+    return readImageResponse(response, startTime)
 }
 
 // Every rendered image is a same-origin blob: url backed by the image store,
@@ -1621,7 +1616,7 @@ const appendImagePlaceholder = ({ label, prompt, op, instruction, sourceId, pare
 // Fills a pending bubble with the bytes that came back, stores them and saves.
 // Shared by generation, editing and regeneration, which differ only in which
 // endpoint produced the blob.
-const settleImageMessage = async (botMsg, blob, prompt) => {
+const settleImageMessage = async (botMsg, { blob, stats }, prompt) => {
     const imageId = Date.now().toString(36)
 
     // Rendered from the bytes we already hold, so the image appears whether or
@@ -1631,6 +1626,7 @@ const settleImageMessage = async (botMsg, blob, prompt) => {
     botMsg.imageUrl = createImageUrl(imageId, blob)
     botMsg.imageId = imageId
     botMsg.imageInfo = { id: imageId, blob, prompt }
+    botMsg.stats = stats
 
     status.value = 'Image generated'
     connectionStatus.value = 'connected'
@@ -1659,8 +1655,8 @@ async function runImageGeneration(botMsg, prompt) {
     status.value = 'Requesting image...'
 
     try {
-        const { blob } = await generateImage(prompt)
-        await settleImageMessage(botMsg, blob, prompt)
+        const image = await generateImage(prompt)
+        await settleImageMessage(botMsg, image, prompt)
     } catch (error) {
         await failImageMessage(botMsg, error)
     } finally {
@@ -1723,8 +1719,8 @@ async function runImageEdit(botMsg, instruction, prompt, source) {
 
         // Only the instruction is sent: the model already has the picture, and
         // restating the original description pulls it back toward that image.
-        const { blob } = await generateImageEdit(sourceBlob, instruction)
-        await settleImageMessage(botMsg, blob, prompt)
+        const image = await generateImageEdit(sourceBlob, instruction)
+        await settleImageMessage(botMsg, image, prompt)
     } catch (error) {
         await failImageMessage(botMsg, error)
     } finally {
@@ -4830,8 +4826,10 @@ pre[class*="language-"] {
     outline-offset: 2px;
 }
 
+/* Less its own left margin: wider, it would stretch the block past the image, and
+   the buttons are placed from the edge of the block. */
 .image-caption {
-    max-width: var(--chat-image-max);
+    max-width: calc(var(--chat-image-max) - 0.5rem);
 }
 
 .img-block-wrapper .img-download-btn {

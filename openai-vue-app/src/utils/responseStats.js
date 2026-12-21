@@ -39,18 +39,43 @@ const speedRows = (stats, elapsedMs) => {
     return rows
 }
 
+// What the server reports for one generated or edited image. OpenAI may leave out
+// any of it.
+export const createImageStats = ({ model, size, quality, usage }, startTime) => ({
+    isImage: true,
+    model,
+    size,
+    quality,
+    inputTokens: usage?.input_tokens,
+    outputTokens: usage?.output_tokens,
+    inputImageTokens: usage?.input_tokens_details?.image_tokens,
+    startTime,
+    completedAt: Date.now(),
+})
+
+const capitalize = (text) => text[0].toUpperCase() + text.slice(1)
+
+const imageRows = ({ size, quality }) => [
+    ...(size ? [row('Size', size.replace('x', ' × '))] : []),
+    ...(quality ? [row('Quality', capitalize(quality))] : []),
+]
+
 // Groups are separated by a rule. Rows that would read as zero are left out
 // entirely rather than shown as "0", which says nothing.
 export const statsRows = (stats) => {
     if (!stats) return []
 
     const identity = [row('Model', (stats.model || '\u2014').replace('gpt-', 'GPT-'))]
+    if (stats.isImage) identity.push(...imageRows(stats))
     if (stats.rounds > 1) identity.push(row('API rounds', count(stats.rounds), true))
 
     const tokens = [
         row('Input tokens', count(stats.inputTokens)),
         row('Output tokens', count(stats.outputTokens)),
     ]
+    if (stats.inputImageTokens) {
+        tokens.push(row('Source image tokens', count(stats.inputImageTokens), true))
+    }
     if (stats.cachedTokens) tokens.push(row('Cached tokens', count(stats.cachedTokens), true))
     if (stats.reasoningTokens) {
         tokens.push(row('Reasoning tokens', count(stats.reasoningTokens), true))
@@ -63,6 +88,11 @@ export const statsRows = (stats) => {
     const time = []
     if (stats.firstTextMs) time.push(row('Time to first text', seconds(stats.firstTextMs)))
     if (elapsedMs !== null) time.push(row('Time to complete', seconds(elapsedMs)))
+
+    // An image arrives in one piece, so a rate would say nothing.
+    if (stats.isImage) {
+        return [identity, stats.outputTokens ? tokens : [], time].filter((group) => group.length)
+    }
 
     return [identity, tokens, time, speedRows(stats, elapsedMs)].filter((group) => group.length)
 }
