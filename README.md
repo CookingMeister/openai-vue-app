@@ -108,12 +108,13 @@ npm ci --prefix openai-vue-app  # app dependencies and test/build tools
 
 The root, `server/` and `openai-vue-app/` each track their own `package-lock.json`. Use `npm ci` for fresh clones, CI, and deployment to reproduce the locked dependency trees; it requires the lockfile and manifest to agree.
 
-Create `server/.env`:
+Copy `server/.env.example`, name the copy `.env`, and add your own values:
 
-```ini
-OPENAI_API_KEY=sk-...
-PORT=3000
+```bash
+cp server/.env.example server/.env
 ```
+
+Only `OPENAI_API_KEY` needs a value. Delete that line if you only use your own Ollama or Strata server. The other settings are optional and explained in the file. Your `.env` is ignored by git, so your keys stay out of the repository.
 
 Then start both processes:
 
