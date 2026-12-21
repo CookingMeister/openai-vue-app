@@ -218,7 +218,7 @@ Pick **Web Search** from the **+** menu. It is off until you do, and switches of
 | root | `npm start` | Runs the server and the Vite dev server together |
 | `server/` | `npm start` | API only, on `PORT` (default 3000) |
 | `openai-vue-app/` | `npm run dev` | App only, on 5173 |
-| `openai-vue-app/` | `npm test` | Runs the regression tests: document extraction, providers, Ollama and Strata, document search, web search, stream handling, clipboard, saved conversations. No network or inference |
+| `openai-vue-app/` | `npm test` | Runs the regression tests: document extraction, providers, Ollama and Strata, personas, document search, web search, stream handling and rendering, clipboard, saved conversations. No network or inference |
 | root | `npm run test:browser` | Clicks through the whole app in Chrome, against a fake Ollama, Strata and Exa |
 | `openai-vue-app/` | `npm run build` | Production bundle into `dist/` |
 | `openai-vue-app/` | `npm run preview` | Serves the built bundle |
@@ -258,8 +258,8 @@ openai-vue-app/          Vue 3 + Vite front end
     App.vue              Chat shell: message list, composer, sidebar, header
     main.js              Entry: vendor CSS, Bootstrap runtime, mount
     assets/main.css      Theme tokens, base styles, scrollbars
-    components/          BaseModal, ConfirmModal, ConnectionSettings, ProviderIcon, SurfacePopover
-    composables/         Chat stream, message tree, conversations, models, RAG, web search, tokens, toasts, confirm
+    components/          Dialogs, connection and persona settings, provider icon, pop-up panel, streaming border
+    composables/         Chat stream, message tree, conversations, models, personas, image settings, RAG, web search, tokens, toasts, confirm
     directives/          v-bs-tooltip
     utils/               IndexedDB, message tree shape, markdown, Prism, documents, images, clipboard
 

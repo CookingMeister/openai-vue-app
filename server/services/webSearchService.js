@@ -32,7 +32,25 @@ const FREE_FAILURES = {
 // Read on each call because dotenv.config() runs after this module is loaded.
 const apiKey = () => process.env.EXA_API_KEY?.trim()
 
-const failed = (status) => Object.assign(new Error(`Exa returned HTTP ${status}`), { status })
+// Exa does not publish its limits, so the time of each request and whatever it says
+// about them are logged to work from. What was searched for is private and is not.
+const log = (message) => console.info(`[Web] ${new Date().toISOString()} ${message}`)
+
+const LIMIT_HEADER = /^(retry-after|(x-)?ratelimit(-.+)?)$/
+
+const describeLimits = (headers) => {
+    const hints = [...headers]
+        .filter(([name]) => LIMIT_HEADER.test(name))
+        .map(([name, value]) => `${name}: ${value}`)
+
+    return hints.length ? hints.join(', ') : 'no limit headers'
+}
+
+const failed = (status, headers) => {
+    const limits = status === 429 && headers ? ` (${describeLimits(headers)})` : ''
+
+    return Object.assign(new Error(`Exa returned HTTP ${status}${limits}`), { status })
+}
 
 const describeFailure = (err) => {
     const known = apiKey() ? FAILURES : FREE_FAILURES
@@ -53,7 +71,7 @@ const post = async (url, body, headers, signal) => {
         body: JSON.stringify(body),
     })
 
-    if (!response.ok) throw failed(response.status)
+    if (!response.ok) throw failed(response.status, response.headers)
     return response
 }
 
@@ -64,8 +82,7 @@ const askApi = async (path, body, signal) => {
     const data = await response.json()
     const cost = data.costDollars?.total
 
-    // What was searched for is private, so only the price is logged.
-    console.info(`[Web] ${path}${Number.isFinite(cost) ? ` ($${cost})` : ''}`)
+    log(`${path}${Number.isFinite(cost) ? ` ($${cost})` : ''}`)
 
     return data
 }
@@ -128,9 +145,9 @@ const askFree = async (name, args, signal) => {
     const isError = !!error || result?.isError === true
 
     // The limit can also be reported inside an answer that looks successful.
-    if (isError && /rate limit/i.test(error?.message || text)) throw failed(429)
+    if (isError && /rate limit/i.test(error?.message || text)) throw failed(429, response.headers)
 
-    console.info(`[Web] ${name} (free)`)
+    log(`${name} (free)`)
     return { text, isError }
 }
 
@@ -191,7 +208,7 @@ const handle = async (res, task) => {
     } catch (err) {
         if (abort.signal.aborted) return
 
-        console.warn('[Web]', err.message)
+        console.warn(`[Web] ${new Date().toISOString()} ${err.message}`)
         res.status(502).json({ error: describeFailure(err) })
     } finally {
         res.off('close', cancel)
