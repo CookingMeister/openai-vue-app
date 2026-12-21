@@ -24,6 +24,8 @@
     /* Text Colors */
     --text-primary: #f9fafb;
     --text-secondary: #bcc2cc;
+    /* Between the two, so that the titles of a table stand out from its rows. */
+    --text-table: #dfe3e8;
     --text-muted: #9ca3af;
     /* Lighter than muted: the message box behind it is lighter too. */
     --text-placeholder: #a8b0bd;

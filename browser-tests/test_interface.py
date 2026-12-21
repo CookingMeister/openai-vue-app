@@ -306,3 +306,45 @@ def test_chat_is_exported_from_the_header_and_from_its_menu(open_chat):
     chat.page.locator('.conversation-menu-btn').click()
     item = chat.page.locator('.dropdown-item', has_text='Export as Markdown')
     assert exported(chat, item) == (name, text)
+
+
+# --- Tables ---
+
+TABLES = """
+| Item | Qty | Price |
+|:---|---:|:---:|
+| **Bolt** | 12 | 1.50 |
+| Washer | 1400 | 0.05 |
+
+| Model | Context | Size | Quantization | Prompt speed | Thinking levels |
+|---|---|---|---|---|---|
+| qwen4-q5 | 262,144 | 41 GB | Q5_K_M | 2,100 tok/s | off, low, high, xhigh |
+"""
+
+
+def test_table_titles_stand_out_and_line_up_with_their_columns(open_chat):
+    chat = open_chat()
+    fake_openai(chat, openai_answer(TABLES))
+    chat.ask_and_wait('compare them')
+    title, cell = style(chat, '.message-content th'), style(chat, '.message-content td')
+    assert title[0] != cell[0] and title[1] != cell[1]
+    assert contrast(cell[0], PANEL) > 7
+
+    align = '(cells) => cells.slice(0, 3).map((cell) => getComputedStyle(cell).textAlign)'
+    for cells in ('th', 'td'):
+        found = chat.page.locator(f'.message-content {cells}').evaluate_all(align)
+        assert [side.replace('-webkit-', '') for side in found][1:] == ['right', 'center']
+
+
+def test_only_a_wide_table_scrolls_on_a_phone(open_chat):
+    chat = open_chat()
+    fake_openai(chat, openai_answer(TABLES))
+    chat.page.set_viewport_size({'width': 375, 'height': 750})
+    chat.ask_and_wait('compare them')
+    boxes = chat.page.locator('.table-scroll').evaluate_all(
+        """(boxes) => boxes.map((box) => {
+            const bubble = box.closest('.message-bubble').getBoundingClientRect()
+            return [box.scrollWidth > box.clientWidth, box.getBoundingClientRect().right <= bubble.right]
+        })"""
+    )
+    assert boxes == [[False, True], [True, True]]
