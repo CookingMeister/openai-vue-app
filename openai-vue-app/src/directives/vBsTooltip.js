@@ -20,8 +20,22 @@ const tooltipOptions = (binding) => {
 }
 
 const disposeTooltip = (el) => {
-    getTooltipClass()?.getInstance(el)?.dispose()
+    const instance = getTooltipClass()?.getInstance(el)
     delete el._tooltipText
+
+    // Bootstrap fails if a tooltip is disposed of while it fades out, as when a
+    // click removes its own button. Then it has to wait for the end of that.
+    const isFading = instance?.tip?.isConnected && !instance.tip.classList.contains('show')
+
+    if (!isFading) {
+        instance?.dispose()
+        return
+    }
+
+    const disposeUnlessReused = () => {
+        if (!el._tooltipText) getTooltipClass()?.getInstance(el)?.dispose()
+    }
+    el.addEventListener('hidden.bs.tooltip', disposeUnlessReused, { once: true })
 }
 
 const syncTooltip = (el, binding) => {
