@@ -32,20 +32,23 @@ const toClientModel = ({ key, id, label, order, defaultMax, contextWindow, reaso
 
 // `server` is what to call it in a sentence. Never publish URL credentials, paths
 // or query strings, or a key.
-const toClientProvider = ({ id, label, url }, server, canSetContext) => ({
+const toClientProvider = ({ id, label, url }, server, { canSetContext, canUnload }) => ({
     id,
     label,
     server,
     canSetContext,
+    canUnload,
     origin: URL.canParse(url) ? new URL(url).origin : 'Invalid server URL',
 })
 
 const getRegistry = () => ({
     providers: [
         { id: 'openai', label: 'OpenAI', server: 'OpenAI' },
-        ...profiles().map((p) => toClientProvider(p, 'Ollama', true)),
-        // Their context is fixed when they are started.
-        ...compatibleProfiles().map((p) => toClientProvider(p, p.label, false)),
+        ...profiles().map((p) => toClientProvider(p, 'Ollama', { canSetContext: true, canUnload: true })),
+        // Their context is fixed when they are started, and a model stays loaded.
+        ...compatibleProfiles().map((p) =>
+            toClientProvider(p, p.label, { canSetContext: false, canUnload: false }),
+        ),
     ],
     ollamaLimits: limits(),
     models: modelsInOrder().map(toClientModel),

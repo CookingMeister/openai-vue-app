@@ -143,16 +143,24 @@
                                 <div class="model-control-section">
                                     <div class="model-control-section-title">Models</div>
                                     <div class="model-options-list">
-                                        <button v-for="m in choices" :key="m.key" type="button" :disabled="busy"
-                                            :class="['model-option', isActiveChoice(m) ? 'active' : '']"
-                                            @click="setModel(m.key)">
-                                            <span class="model-option-title">
-                                                {{ m.label }}
-                                                <small v-if="m.loaded" class="model-option-loaded">{{ loadedLabel(m) }}</small>
-                                            </span>
-                                            <i v-if="isActiveChoice(m)"
-                                                class="bi bi-check2 model-option-check"></i>
-                                        </button>
+                                        <div v-for="m in choices" :key="m.key" class="model-option-row">
+                                            <button type="button" :disabled="busy"
+                                                :class="['model-option', isActiveChoice(m) ? 'active' : '']"
+                                                @click="setModel(m.key)">
+                                                <span class="model-option-title">
+                                                    {{ m.label }}
+                                                    <small v-if="m.loaded" class="model-option-loaded">{{ loadedLabel(m) }}</small>
+                                                </span>
+                                                <i v-if="isActiveChoice(m)"
+                                                    class="bi bi-check2 model-option-check"></i>
+                                            </button>
+                                            <!-- Stays open on click: the row shows the result. -->
+                                            <button v-if="m.loaded && canUnload" type="button" class="model-eject"
+                                                :aria-label="`Eject ${m.label}`" v-bs-tooltip="'Eject: free its memory'"
+                                                :disabled="busy || ejecting" @click.stop="ejectModel(m)">
+                                                <i class="bi bi-eject" aria-hidden="true"></i>
+                                            </button>
+                                        </div>
                                     </div>
                                 </div>
 
@@ -967,6 +975,7 @@ const {
     inspectModel,
     checkRunning,
     loadModel,
+    unloadModel,
     discoverModels,
 } = useModels()
 
@@ -1285,6 +1294,30 @@ const isActiveChoice = (m) =>
 
 const loadedLabel = (m) =>
     m.runtimeContext ? `Loaded · ${m.runtimeContext.toLocaleString()} context` : 'Loaded'
+
+// Of the provider the menu is showing, which need not be the one in use.
+const canUnload = computed(
+    () => !!providers.value.find((p) => p.id === pendingProvider.value)?.canUnload,
+)
+const ejecting = ref(false)
+
+const ejectModel = async ({ key, label }) => {
+    ejecting.value = true
+
+    try {
+        const gone = await unloadModel(pendingProvider.value, key)
+        showToast(
+            gone
+                ? `${label} ejected. It loads again when you use it.`
+                : `${label} is still in use. Ollama ejects it when it has finished.`,
+            { type: gone ? 'success' : 'info' },
+        )
+    } catch (err) {
+        showToast(err.message, { type: 'error' })
+    } finally {
+        ejecting.value = false
+    }
+}
 
 const reasoningStat = computed(() => {
     if (!isLocal.value) return activeReasoning.value ? reasoningLabel(activeReasoning.value) : '--'
@@ -3548,8 +3581,37 @@ main.flex-fill,
     overflow-y: auto;
 }
 
+.model-option-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.model-eject {
+    flex: 0 0 auto;
+    display: flex;
+    padding: 7px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.875rem;
+    transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.model-eject:hover:not(:disabled),
+.model-eject:focus-visible {
+    background: var(--bg-highlight);
+    color: var(--text-primary);
+}
+
+.model-eject:disabled {
+    opacity: 0.45;
+}
+
 .model-option {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     border: 1px solid transparent;
     border-radius: var(--radius-sm);
     background: transparent;

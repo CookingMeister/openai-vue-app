@@ -131,12 +131,15 @@ export const withDetails = (model, details) => {
 // planning keeps using it.
 const runtimeContexts = new Map()
 
+// A tag typed without a version means :latest.
+const findRunning = (running, tag) =>
+    running?.find((m) => m.name === tag || m.name === `${tag}:latest`)
+
 // `running` is the server's list of loaded models, or null when the check failed,
 // which leaves whatever the last one found.
 export const withRunning = (model, providerId, running) => {
     const key = `${providerId}:${model.key}`
-    // A tag typed without a version means :latest.
-    const active = running?.find((m) => m.name === model.key || m.name === `${model.key}:latest`)
+    const active = findRunning(running, model.key)
 
     if (active?.contextWindow) runtimeContexts.set(key, active.contextWindow)
 
@@ -215,9 +218,9 @@ const checkRunning = async (id, signal) => {
     return noteRunning(id, answer)
 }
 
-// Loads a model to learn the context it gets.
-const loadModel = async (id, tag, signal) => {
-    const res = await fetch(`/api/models/${encodeURIComponent(id)}/load`, {
+// Loads or unloads a model. Resolves with the models that are loaded afterwards.
+const changeLoaded = async (action, id, tag, signal) => {
+    const res = await fetch(`/api/models/${encodeURIComponent(id)}/${action}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: tag }),
@@ -226,11 +229,18 @@ const loadModel = async (id, tag, signal) => {
     const data = await res.json().catch(() => null)
 
     if (!res.ok || !data) {
-        throw new Error(data?.error || `Could not load the model (HTTP ${res.status})`)
+        throw new Error(data?.error || `Could not ${action} the model (HTTP ${res.status})`)
     }
 
-    noteRunning(id, data)
+    return noteRunning(id, data)
 }
+
+// Loads a model to learn the context it gets.
+const loadModel = (id, tag, signal) => changeLoaded('load', id, tag, signal)
+
+// Frees a model's memory. Resolves with false if the server is still using it, in
+// which case it is unloaded as soon as the answer is complete.
+const unloadModel = async (id, tag) => !findRunning(await changeLoaded('unload', id, tag), tag)
 
 const listModels = async (id, signal) => {
     if (id === 'openai') return cloudModels.value
@@ -495,6 +505,7 @@ export const useModels = () => {
         inspectModel,
         checkRunning,
         loadModel,
+        unloadModel,
         discoverModels,
         savedBudget,
         applyConnection,

@@ -111,6 +111,8 @@ Open the model menu, choose a provider to list installed models, then click a mo
 
 Discovery also checks `/api/ps` for loaded models. Use **Inspect model** in Connections to read a single model's configured context, advertised maximum and thinking capability from `/api/show`. The result is remembered in this browser until you inspect the model again. Load state is a snapshot, shown with the time it was checked. It is read again after every reply, inspection, connection test and menu refresh, but never on startup or on a timer, so a model that Ollama has since unloaded still shows as loaded until the next check. If the context of a model is still unknown when a question needs it, for a search, a long file or a long chat, the app loads the model first and reads it then.
 
+A loaded Ollama model has an **eject** button next to it in the model menu, which frees its memory at once instead of after Ollama's idle time. A model that is answering, here or for someone else, finishes first. It loads again with the next question.
+
 For history planning the app prefers a custom budget, then the loaded runtime context, then an inspected `num_ctx`, then a 4,096-token fallback. The advertised maximum alone never determines the budget. Automatic planning reserves up to 1,024 tokens for output and leaves Ollama's settings alone. Custom budgets are saved in this browser per profile and model. Max output sets `num_predict` for chat. Context affects history planning only unless **Request this context size from Ollama** is checked. That option sends `num_ctx` for chat and titles and may reload the model or increase memory use. Uncheck **Custom token budget** and save to reset.
 
 Ollama sends nothing until the first token exists, so loading a model, queueing behind another request and reading a long prompt all look like silence. The server waits up to 285 seconds for that first token, then treats 120 seconds without data as a stall. A whole reply may take 15 minutes.
@@ -258,6 +260,7 @@ The browser reaches every service through these routes. An OpenAI model that is 
 | `GET` | `/api/models/:provider/running` | Which models that server has loaded |
 | `POST` | `/api/models/:provider/inspect` | Reads one model's context and thinking levels, without loading it |
 | `POST` | `/api/models/:provider/load` | Loads a model, to learn the context it gets |
+| `POST` | `/api/models/:provider/unload` | Ejects a model from an Ollama server, to free its memory |
 | `POST` | `/api/title` | Generates a conversation title from the first exchange |
 | `POST` | `/api/embeddings` | Batch-embeds text with the local Ollama (`kind`: `query` or `document`) |
 | `POST` | `/api/web/search` | Searches the web with Exa, for local models |

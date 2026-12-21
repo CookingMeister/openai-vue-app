@@ -1,5 +1,5 @@
 import modelService from '../services/modelService.js'
-import { discover, inspectModel, loadModel, readRunning } from '../services/ollama.js'
+import { discover, inspectModel, loadModel, readRunning, unloadModel } from '../services/ollama.js'
 import {
     discoverCompatible,
     inspectCompatible,
@@ -26,4 +26,14 @@ const handleInspect = forProvider(inspectCompatible, inspectModel)
 
 const handleLoad = forProvider(loadCompatible, loadModel)
 
-export default { handleList, handleDiscover, handleRunning, handleInspect, handleLoad }
+// Only Ollama can. Any other provider is not one of its profiles and is refused.
+const handleUnload = unloadModel
+
+export default {
+    handleList,
+    handleDiscover,
+    handleRunning,
+    handleInspect,
+    handleLoad,
+    handleUnload,
+}
