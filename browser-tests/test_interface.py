@@ -2,6 +2,7 @@
 
 import re
 
+import pytest
 from support import WATCH_STATUS, add_document, fake_embeddings, fake_openai, openai_answer
 
 RED = 'rgb(240, 117, 128)'
@@ -348,3 +349,34 @@ def test_only_a_wide_table_scrolls_on_a_phone(open_chat):
         })"""
     )
     assert boxes == [[False, True], [True, True]]
+
+
+# --- Message box on a phone ---
+
+@pytest.mark.parametrize('width', [360, 575])
+def test_the_message_box_has_room_for_text_on_a_phone(open_chat, width):
+    chat = open_chat()
+    chat.page.set_viewport_size({'width': width, 'height': 700})
+    area = chat.page.locator('.input-area').bounding_box()
+    text = chat.page.locator('#promptInput').bounding_box()
+    plus = chat.page.get_by_label('Open control actions').bounding_box()
+    send = chat.page.get_by_role('button', name='Send').bounding_box()
+
+    assert text['width'] > area['width'] * 0.8
+    assert text['y'] + text['height'] <= min(plus['y'], send['y'])
+    assert abs((plus['y'] + plus['height'] / 2) - (send['y'] + send['height'] / 2)) < 2
+    assert send['x'] + send['width'] <= area['x'] + area['width']
+
+    fits = '(box) => box.scrollHeight <= box.clientHeight'
+    assert chat.page.locator('#promptInput').evaluate(fits), 'the hint is cut off'
+
+    # A mode adds a pill next to the plus button.
+    for mode in ('Web Search', 'Create image'):
+        chat.page.get_by_label('Open control actions').click()
+        chat.page.locator('.dropdown-item', has_text=mode).click()
+        chat.page.locator('.mode-pills .pill').wait_for()
+        for part in ('#promptInput', '.mode-pills .pill', '.context-widget', 'button:has-text("Send")'):
+            box = chat.page.locator(f'.input-area {part}').first.bounding_box()
+            assert box['x'] >= area['x'], part
+            assert box['x'] + box['width'] <= area['x'] + area['width'], part
+        assert chat.page.locator('#promptInput').evaluate(fits), 'the hint is cut off'

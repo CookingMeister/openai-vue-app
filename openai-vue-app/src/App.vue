@@ -1078,8 +1078,9 @@ const docAccept = DOC_ACCEPT
 // means an ordinary chat turn.
 const PROMPT_MODES = { IMAGE: 'image', WEB_SEARCH: 'web-search' }
 const DEFAULT_PLACEHOLDER = 'Type your message ... (Shift+Enter for new line)'
+const SHORT_PLACEHOLDER = 'Type your message ...'
 const IMAGE_PLACEHOLDER = 'Describe your image ...'
-const IMAGE_EDIT_PLACEHOLDER = 'Describe the change to this image ...'
+const IMAGE_EDIT_PLACEHOLDER = 'Describe the change ...'
 
 const activePromptMode = ref(null)
 
@@ -1098,9 +1099,15 @@ watch(provider, () => {
 const isImageMode = computed(() => activePromptMode.value === PROMPT_MODES.IMAGE)
 const isWebSearchMode = computed(() => activePromptMode.value === PROMPT_MODES.WEB_SEARCH)
 
+// Too narrow for the long hint, which is about a keyboard anyway.
+const narrowScreen = window.matchMedia('(max-width: 767.98px)')
+const isNarrow = ref(narrowScreen.matches)
+narrowScreen.addEventListener('change', (event) => { isNarrow.value = event.matches })
+
 const promptPlaceholder = computed(() => {
     if (editingImage.value) return IMAGE_EDIT_PLACEHOLDER
-    return isImageMode.value ? IMAGE_PLACEHOLDER : DEFAULT_PLACEHOLDER
+    if (isImageMode.value) return IMAGE_PLACEHOLDER
+    return isNarrow.value ? SHORT_PLACEHOLDER : DEFAULT_PLACEHOLDER
 })
 
 const togglePromptMode = (mode) => {
@@ -4487,6 +4494,30 @@ a.citation-chip:focus-visible {
     .input-area {
         margin: 0 -0.5rem;
         border-radius: 0.5rem !important;
+    }
+}
+
+/* On a phone the buttons leave no room for the text, so it gets a row of its own above
+   them. This replaces the grid of a prompt mode, whose pills can need the whole width:
+   the last buttons then move to a third row. */
+@media (max-width: 575.98px) {
+    .input-area .row,
+    .input-area.prompt-mode-active .row {
+        display: flex;
+        flex-wrap: wrap !important;
+    }
+
+    .input-area .pill {
+        white-space: nowrap;
+    }
+
+    .input-area .row > .col {
+        flex: 0 0 100%;
+        order: -1;
+    }
+
+    .input-area .row > .col-auto:last-child {
+        margin-left: auto;
     }
 }
 
