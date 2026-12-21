@@ -17,7 +17,11 @@ const RESERVED_OUTPUT = 1024
 const registry = reactive({
     defaultModelKey: null,
     historyTokenCap: 100000,
-    systemPromptTokens: 0,
+    // Without a prompt, the server uses its own text for it.
+    personas: [{ id: 'default', name: 'Default', sampling: {} }],
+    appRules: '',
+    appRulesTokens: 0,
+    personaLimits: null,
     reasoningLabels: {},
     ollamaLimits: null,
 })
@@ -328,7 +332,10 @@ export const useModels = () => {
             models.value = cloudModels.value
             registry.defaultModelKey = data.defaultModelKey
             registry.historyTokenCap = data.historyTokenCap ?? 100000
-            registry.systemPromptTokens = data.systemPromptTokens ?? 0
+            registry.personas = data.personas ?? registry.personas
+            registry.appRules = data.appRules ?? ''
+            registry.appRulesTokens = data.appRulesTokens ?? 0
+            registry.personaLimits = data.personas ? data.personaLimits : null
             registry.reasoningLabels = data.reasoningLabels || {}
 
             Object.assign(reasoningLevels, readStoredReasoning())

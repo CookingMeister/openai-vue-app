@@ -1,7 +1,8 @@
 import axios from 'axios'
 
 import { getModel, DEFAULT_MODEL_KEY, MODELS } from '../config/models.js'
-import { SYSTEM_PROMPT } from '../config/systemPrompt.js'
+import { MAX_SYSTEM_PROMPT_CHARS, readSampling } from '../config/personas.js'
+import { APP_RULES, BUILT_IN_PERSONAS } from '../config/systemPrompt.js'
 import { contextInstructions, describeSources, webInstructions } from '../config/contextInstructions.js'
 import {
     generationOptions,
@@ -124,6 +125,13 @@ ${docContext}
 `
         : ''
 
+// The app's rules, then the persona, which can be empty. The first of the built-in ones
+// is used when the client names none. Null when it is not usable.
+const readSystemPrompt = (persona = BUILT_IN_PERSONAS[0].prompt) =>
+    typeof persona === 'string' && persona.length <= MAX_SYSTEM_PROMPT_CHARS
+        ? [APP_RULES, persona.trim()].filter(Boolean).join('\n\n')
+        : null
+
 // What this turn adds to the request: how to search the web, which documents can
 // be searched, how to use the text supplied, then that text. Often empty.
 const buildContext = ({
@@ -173,14 +181,13 @@ const splitTail = (input) => {
 // is held back so it sits directly beside the context that was retrieved for
 // it.
 //
-// This runs server-side rather than in the client because the system prompt
-// does: a client-injected system message would otherwise have to suppress the
-// real one, and getting that wrong silently drops the app's entire persona.
-const buildInput = (input, context) => {
+// The client sends the text of a persona, never a system message, so there is exactly
+// one, it is always first, and it always has the app's own rules.
+const buildInput = (input, context, systemPrompt) => {
     const { history, tail } = splitTail(input)
 
     return [
-        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'system', content: systemPrompt },
         ...history,
         ...buildContext(context).map((content) => ({ role: 'system', content })),
         ...(tail ? [tail] : []),
@@ -196,13 +203,13 @@ const buildInput = (input, context) => {
 // it has read of it. Ollama reuses a prompt up to the first difference, and Strata
 // keeps the state after the system message. Beside the question, which moves, the
 // whole file would be read again for every message.
-const buildLocalMessages = (input, context) => {
+const buildLocalMessages = (input, context, systemPrompt) => {
     const { history, tail } = splitTail(input)
     const blocks = buildContext({ ...context, documentIsApart: true })
 
     const question = blocks.length && tail ? `### User query:\n${tail.content}` : tail?.content
     const content = [...blocks, question].filter(Boolean).join('\n\n')
-    const system = [SYSTEM_PROMPT, describeUploaded(context).trim()].filter(Boolean).join('\n\n')
+    const system = [systemPrompt, describeUploaded(context).trim()].filter(Boolean).join('\n\n')
 
     return [
         { role: 'system', content: system },
@@ -224,6 +231,7 @@ const buildPayload = ({
     docName = '',
     ragContext = '',
     documentSources = [],
+    systemPrompt = readSystemPrompt(),
 }) => {
     const key = MODELS[modelKey] ? modelKey : DEFAULT_MODEL_KEY
     const cfg = getModel(key)
@@ -233,13 +241,17 @@ const buildPayload = ({
     // prompt would both break the round.
     const resolvedInput = previousResponseId
         ? input
-        : buildInput(sanitizeHistoryForOpenAI(input), {
-              docContext,
-              docName,
-              ragContext,
-              documentSources,
-              canSearch: enableDocumentSearch,
-          })
+        : buildInput(
+              sanitizeHistoryForOpenAI(input),
+              {
+                  docContext,
+                  docName,
+                  ragContext,
+                  documentSources,
+                  canSearch: enableDocumentSearch,
+              },
+              systemPrompt,
+          )
 
     const payload = {
         model: cfg.id,
@@ -296,7 +308,7 @@ const buildPayload = ({
 
 // Anything that cannot be done is refused rather than dropped, so a request never
 // quietly does less than was asked, and nothing falls back to OpenAI.
-const streamLocalChat = async (req, res) => {
+const streamLocalChat = async (req, res, { systemPrompt, sampling }) => {
     const {
         provider,
         modelKey,
@@ -346,14 +358,11 @@ const streamLocalChat = async (req, res) => {
         ['user', 'assistant', 'system'].includes(m.role),
     )
     const messagesFor = (canSearch) => [
-        ...buildLocalMessages(history, {
-            docContext,
-            docName,
-            ragContext,
-            documentSources,
-            canSearch,
-            canSearchWeb,
-        }),
+        ...buildLocalMessages(
+            history,
+            { docContext, docName, ragContext, documentSources, canSearch, canSearchWeb },
+            systemPrompt,
+        ),
         ...rounds,
     ]
     const canSearch = enableDocumentSearch === true
@@ -367,13 +376,13 @@ const streamLocalChat = async (req, res) => {
     }
 
     if (compatible) {
-        await streamCompatible(res, { ...turn, maxTokens: options.num_predict })
+        await streamCompatible(res, { ...turn, sampling, maxTokens: options.num_predict })
         return
     }
 
     await streamOllama(res, {
         ...turn,
-        options,
+        options: { ...options, ...sampling },
         // Documents were already searched once for this question, so a model without
         // tools can still use them. It has no way at all to search the web.
         messagesWithoutTools: canSearchWeb ? null : messagesFor(false),
@@ -402,8 +411,15 @@ const streamChatCompletion = async (req, res) => {
         return
     }
 
+    const systemPrompt = readSystemPrompt(req.body.systemPrompt)
+    const sampling = readSampling(req.body.sampling)
+    if (systemPrompt === null || !sampling) {
+        res.status(400).json({ error: 'Invalid persona. Check its settings and save it again.' })
+        return
+    }
+
     if (provider !== 'openai') {
-        await streamLocalChat(req, res)
+        await streamLocalChat(req, res, { systemPrompt, sampling })
         return
     }
 
@@ -425,6 +441,7 @@ const streamChatCompletion = async (req, res) => {
         docName,
         ragContext,
         documentSources,
+        systemPrompt,
     })
 
     // The browser aborts by dropping the connection. Without this the upstream

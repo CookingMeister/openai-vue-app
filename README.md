@@ -19,6 +19,15 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 - A live context estimate for the next request, broken down by history, draft, documents and RAG
 - Regenerate, edit-and-resend, copy, and delete on any exchange
 
+### Personas
+
+- A persona is a set of instructions under a name, with optional sampling settings: temperature, top P, top K, min P and repeat penalty. Pick one next to the model. **Personas** in the sidebar is where to add, copy, change or delete them
+- Two are built in: *Default*, for programming and general questions, and *C and PL/B*, for C89 in a classic style and Sunbelt PL/B. They cannot be changed in the app, but they can be duplicated
+- The app puts a few rules of its own in front of every persona, so that answers display properly here: language tags on code blocks, a longer fence around Markdown source, no HTML except line breaks in tables, and no LaTeX. The editor shows them
+- Each chat keeps its persona. A new chat starts with the one last picked. Changing a persona changes every chat that uses it, and a chat whose persona was deleted goes back to *Default*
+- Sampling settings go to Ollama and Strata only, as OpenAI's reasoning models do not take them. An empty field keeps the model's default. In Strata, a sampling flag set on its command line or in its router file can win over the persona's
+- Personas are saved in this browser and are not part of a chat's Markdown export
+
 ### Branching
 
 - A conversation is a tree, not a list. Regenerating an answer or editing a prompt adds a version *beside* the old one instead of overwriting it, so nothing is discarded and neither action asks for confirmation
@@ -228,7 +237,7 @@ server/                  Express proxy (MVC)
   controllers/           Request/response handling
   services/              OpenAI, Ollama, Strata and Exa calls, streaming
   middleware/            Refuses requests from other websites
-  config/                Model registry, system prompt, context instructions
+  config/                Model registry, system prompt, persona limits, context instructions
   utils/                 History sanitizing, token counting, public address check
 
 browser-tests/           End-to-end tests (Python, pytest, Playwright)
@@ -261,14 +270,15 @@ The browser reaches every service through these routes. An OpenAI model that is 
 Most of what you'd want to change lives in `server/config/`:
 
 - **`models.js`** — the registry. Each entry sets its output-token field, default cap, context window, and which reasoning efforts it accepts. `DEFAULT_MODEL_KEY` picks the startup model; `TITLE_MODEL` names the cheap model used for titles.
-- **`systemPrompt.js`** — the standing system prompt.
+- **`systemPrompt.js`** — the rules sent with every persona, and the built-in personas.
+- **`personas.js`** — the sampling settings a persona can have, with their limits.
 - **`contextInstructions.js`** — how the model is told to treat attached documents, retrieved passages and web results.
 
 RAG defaults (chunk size, overlap, top-k, similarity floor, token budget) are in `composables/useRag.js` and adjustable per session from the RAG settings dialog. Overrides persist in `localStorage`; bumping `RAG_PRESET_VERSION` discards stale ones.
 
 ## Data and privacy
 
-Conversations, attached files, generated images and document embeddings all live in your browser's IndexedDB (`PLBChatDB` and `embeddingsDB`) — there is no database on the server and no user accounts. The server holds the API keys, forwards requests, and stores nothing.
+Conversations, attached files, generated images and document embeddings all live in your browser's IndexedDB (`PLBChatDB` and `embeddingsDB`), and personas in its `localStorage` — there is no database on the server and no user accounts. The server holds the API keys, forwards requests, and stores nothing.
 
 Chat history, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Image requests go to OpenAI. With Web Search on, a local model's search terms and the addresses of the pages it opens go to Exa; the model writes those terms from your messages. Embedding happens on the machine running the server, but the passages that match a question, and the names of the files searched, go to the provider answering it. Clearing site data deletes the local history irreversibly.
 

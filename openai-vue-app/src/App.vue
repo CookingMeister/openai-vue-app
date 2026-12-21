@@ -68,6 +68,11 @@
                     <i class="bi bi-plug" aria-hidden="true"></i>
                 </button>
                 <button class="btn btn-outline-secondary sidebar-settings-btn" type="button"
+                    aria-label="Personas" v-bs-tooltip="'Personas'"
+                    :disabled="!registry.personaLimits || busy" @click="showPersonas = true">
+                    <i class="bi bi-person-badge" aria-hidden="true"></i>
+                </button>
+                <button class="btn btn-outline-secondary sidebar-settings-btn" type="button"
                     aria-label="Image Settings" v-bs-tooltip="'Image Settings'" @click="openImageSettings">
                     <i class="bi bi-image" aria-hidden="true"></i>
                 </button>
@@ -226,6 +231,22 @@
                                     </div>
                                 </div>
                             </div>
+                        </div>
+                        <div v-if="modelsLoaded" class="dropdown persona-control">
+                            <button type="button" class="btn persona-btn" data-bs-toggle="dropdown"
+                                aria-expanded="false" :aria-label="`Persona: ${activePersona.name}`" :disabled="busy">
+                                <i class="bi bi-person-badge" aria-hidden="true"></i>
+                                <span class="persona-name">{{ activePersona.name }}</span>
+                            </button>
+                            <ul class="dropdown-menu shadow">
+                                <li v-for="p in personas" :key="p.id">
+                                    <button type="button" class="dropdown-item d-flex justify-content-between gap-2"
+                                        :aria-pressed="String(p.id === activePersona.id)" @click="onChoosePersona(p.id)">
+                                        <span class="text-truncate">{{ p.name }}</span>
+                                        <i v-if="p.id === activePersona.id" class="bi bi-check2" aria-hidden="true"></i>
+                                    </button>
+                                </li>
+                            </ul>
                         </div>
                     </div>
 
@@ -712,6 +733,8 @@
 
         <ConnectionSettings v-if="showConnections" @close="showConnections = false" />
 
+        <PersonaSettings v-if="showPersonas" @close="showPersonas = false" @use="onChoosePersona" />
+
         <BaseModal v-if="showImageSettings" id="imageSettingsModal" title="Image Settings" title-tag="h6"
             as="form" @close="showImageSettings = false" @submit="applyImageSettings">
             <div class="row gy-3 gx-3">
@@ -858,6 +881,7 @@ import {
     WEB_SEARCH_OVERHEAD,
 } from '@/composables/useWebSearch.js'
 import { useConversations } from '@/composables/useConversations.js'
+import { DEFAULT_PERSONA_ID, usePersonas } from '@/composables/usePersonas.js'
 import { useMessageTree } from '@/composables/useMessageTree.js'
 import { deleteChatFile, deleteImagesForMessages, getChatFile, putChatFile } from '@/utils/db.js'
 import { MAX_CHUNK_TOKENS, useRag } from '@/composables/useRag.js'
@@ -874,6 +898,7 @@ import { vBsTooltip } from '@/directives/vBsTooltip.js'
 import BaseModal from '@/components/BaseModal.vue'
 import ProviderIcon from '@/components/ProviderIcon.vue'
 import ConnectionSettings from '@/components/ConnectionSettings.vue'
+import PersonaSettings from '@/components/PersonaSettings.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import SurfacePopover from '@/components/SurfacePopover.vue'
 
@@ -954,6 +979,7 @@ const {
     loadConversations,
     saveConversation,
     renameConversation,
+    setConversationPersona,
     removeConversation,
     startNewConversation,
     persistImage,
@@ -989,6 +1015,14 @@ const {
     safeRetrieve,
     searchDocuments,
 } = useRag()
+
+const { personas, activePersona, choosePersona, showPersona } = usePersonas()
+
+// The server puts its rules and the persona in front, so their cost is spent on every
+// request.
+const systemPromptTokens = computed(
+    () => registry.appRulesTokens + estimateTokens(activePersona.value.prompt),
+)
 
 const { toasts, showToast, dismissToast } = useToasts()
 const { confirm } = useConfirm()
@@ -1180,7 +1214,7 @@ const sentDocument = computed(() => {
         getDocumentRoom({
             contextWindow: activeModel.value?.contextWindow ?? 0,
             reservedOutput: activeModel.value?.defaultMax ?? 0,
-            systemPromptTokens: registry.systemPromptTokens,
+            systemPromptTokens: systemPromptTokens.value,
             ratio: getEstimatorRatio(),
         }),
     )
@@ -1225,7 +1259,7 @@ const contextUsage = computed(() =>
         contextWindow: activeModel.value?.contextWindow ?? 128000,
         reservedOutput: activeModel.value?.defaultMax ?? 0,
         historyTokenCap: registry.historyTokenCap,
-        systemPromptTokens: registry.systemPromptTokens,
+        systemPromptTokens: systemPromptTokens.value,
         ratio: getEstimatorRatio(),
     }),
 )
@@ -1760,9 +1794,7 @@ const budgetOptions = () => ({
     contextWindow: activeModel.value?.contextWindow ?? 128000,
     reservedOutput: activeModel.value?.defaultMax ?? 0,
     historyTokenCap: registry.historyTokenCap,
-    // The server prepends the system prompt, so its cost is spent whether or
-    // not we can see the text.
-    systemPromptTokens: registry.systemPromptTokens,
+    systemPromptTokens: systemPromptTokens.value,
     // Doc and RAG context are injected fresh each turn and compete with
     // history for the same input budget.
     docTokens: documentTokens.value,
@@ -1781,7 +1813,7 @@ const persistCurrentConversation = async () => {
     if (!currentConversationId.value && !tree.nodes.length) return
 
     try {
-        await saveConversation(tree)
+        await saveConversation(tree, { personaId: activePersona.value.id })
     } catch (err) {
         console.warn('Failed to save conversation:', err)
     }
@@ -1839,6 +1871,10 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         provider: provider.value,
         modelKey: currentModelKey.value,
         ollamaBudget: ollamaBudget.value,
+    }
+    const persona = {
+        systemPrompt: activePersona.value.prompt,
+        sampling: activePersona.value.sampling,
     }
     let useWebSearch = isWebSearchMode.value
     let webSearch = useWebSearch ? 'unused' : null
@@ -1992,6 +2028,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         const result = await streamSend({
             input: apiInput,
             ...selection,
+            ...persona,
             think,
             reasoning: activeReasoning.value,
             useWebSearch,
@@ -2069,7 +2106,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
                 estimatorRatio[modelId] || 1,
                 selected.tokens,
                 result.stats.firstRoundInput,
-                registry.systemPromptTokens,
+                systemPromptTokens.value,
             )
         }
 
@@ -2367,9 +2404,11 @@ async function storeChatFile() {
     }
 }
 
-// What the chat being entered has attached, if anything.
-function enterChat(file = null) {
+// What the chat being entered has attached, if anything, and its persona. A new one
+// gets the persona that was last chosen.
+function enterChat({ file, personaId } = {}) {
     chatVisit += 1
+    showPersona(personaId)
     fileIsStored = true
     if (file) setDocContext(file.text, file.name)
     else clearDocContext()
@@ -2531,6 +2570,23 @@ async function onRemoveSource(name) {
     }
 }
 
+// --- Personas ---
+
+const showPersonas = ref(false)
+
+async function onChoosePersona(id) {
+    choosePersona(id)
+    if (!currentConversationId.value) return
+
+    try {
+        await setConversationPersona(currentConversationId.value, id)
+    } catch (err) {
+        console.warn('Failed to save the persona of this chat:', err)
+    }
+}
+
+// --- Settings dialogs ---
+
 const showConnections = ref(false)
 const showImageSettings = ref(false)
 const imageDraft = reactive({ ...imageSettings })
@@ -2586,7 +2642,7 @@ async function onOpenConversation(id) {
     const conv = conversations.value.find((c) => c.id === id)
     if (!conv) return
 
-    enterChat(file)
+    enterChat({ file, personaId: conv.personaId ?? DEFAULT_PERSONA_ID })
 
     // The outgoing conversation's blob urls are about to go out of scope.
     releaseAllObjectUrls()
@@ -3297,6 +3353,64 @@ main.flex-fill,
     background: var(--bg-primary);
     border-color: var(--bg-bot);
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24), 0 0 0 0.18rem rgba(99, 102, 241, 0.12);
+}
+
+/* The name gives way first where the header is narrow. */
+.persona-btn {
+    max-width: 180px;
+    height: 48px;
+    padding: 6px 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+}
+
+.persona-btn:hover,
+.persona-btn:focus,
+.persona-btn:disabled,
+.persona-btn.show {
+    color: var(--text-primary) !important;
+    background: var(--bg-primary);
+    border-color: var(--border-color);
+}
+
+.persona-btn.show,
+.persona-btn:focus-visible {
+    border-color: var(--bg-bot);
+}
+
+.persona-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.8rem;
+}
+
+.persona-control .dropdown-menu {
+    max-width: min(75vw, 290px);
+    max-height: min(60dvh, 420px);
+    overflow-y: auto;
+}
+
+@media (max-width: 767.98px) {
+    .persona-name {
+        display: none;
+    }
+}
+
+@media (max-width: 575.98px) {
+    .model-control-btn {
+        min-width: 0;
+        max-width: 144px;
+    }
+
+    .persona-btn {
+        padding: 6px 9px;
+    }
 }
 
 .model-control-icon {
