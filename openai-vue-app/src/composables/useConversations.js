@@ -191,7 +191,7 @@ export const useConversations = () => {
 
     // --- Images ---
 
-    // Stores the bytes. gpt-image-1 returns base64 inline, so they are already
+    // Stores the bytes. The image model returns base64 inline, so they are already
     // in hand -- nothing is fetched here.
     const persistImage = async ({ id, conversationId, messageId, blob, prompt }) => {
         if (!blob) throw new Error('No image bytes to store')

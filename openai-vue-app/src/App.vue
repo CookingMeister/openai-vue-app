@@ -755,7 +755,7 @@
                             {{ option.label }}
                         </option>
                     </select>
-                    <div class="form-text">gpt-image-1 renders no smaller than 1024 on its short edge.</div>
+                    <div class="form-text">Large sizes cost more and take longer.</div>
                 </div>
                 <div class="col-12">
                     <label for="imageQuality" class="form-label">Quality</label>
@@ -1518,8 +1518,8 @@ function scrollToBottom() {
     }, 100)
 }
 
-// ----------- Generation with gpt-image-1 -----------
-// gpt-image-1 returns base64, never a hosted url. Decode to a Blob up front:
+// ----------- Image generation -----------
+// The server returns base64, never a hosted url. Decode to a Blob up front:
 // it is what gets stored, rendered and re-edited, and it is ~33% smaller than
 // the base64 it arrived as.
 async function generateImage(prompt) {
@@ -1547,11 +1547,10 @@ async function generateImage(prompt) {
     }
 }
 
-// ----------- Edits with gpt-image-1 -----------
+// ----------- Image edits -----------
 
-// Takes the Blob we already hold; there is no remote url to fetch. No mask is
-// sent: gpt-image-1 treats it as optional and reworks the whole frame without
-// one, which is exactly what "iterate on this image" means.
+// Takes the Blob we already hold; there is no remote url to fetch. The
+// whole frame is reworked, which is exactly what "iterate on this image" means.
 async function generateImageEdit(sourceBlob, prompt) {
     if (!sourceBlob) throw new Error('No source image to edit.')
 
@@ -4801,7 +4800,7 @@ pre[class*="language-"] {
     margin-right: -0.85rem;
 }
 
-/* A gpt-image render is at least 1024px on its short edge, which would other-
+/* A generated image is at least 1024px on its short edge, which would other-
    wise fill the bubble. Shown at a readable size in the transcript; the anchor
    around it opens the full-resolution blob in a new tab.
 
