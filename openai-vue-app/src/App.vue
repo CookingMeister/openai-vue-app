@@ -1166,7 +1166,7 @@ const paintStream = (el, text, { force = false } = {}) => {
     if (!force && now - (lastStreamRender.get(el) || 0) < STREAM_RENDER_INTERVAL_MS) return
 
     lastStreamRender.set(el, now)
-    renderStreamingMarkdown(el, text ?? '')
+    enhanceCodeBlocks(el, renderStreamingMarkdown(el, text ?? ''))
 }
 
 const vStreamMarkdown = {
@@ -2858,7 +2858,9 @@ const toggleStats = (msg, trigger) => {
 }
 
 // --- Code Block Enhancement (Prism + Copy) ---
-function enhanceCodeBlocks(el) {
+// Blocks inside `growing`, the nodes a stream is still writing, get their frame but
+// no colours yet: highlighting replaces the text node the stream appends to.
+function enhanceCodeBlocks(el, growing = []) {
     if (!el) return
     el.querySelectorAll('pre code').forEach((codeEl) => {
         const pre = codeEl.closest('pre')
@@ -2901,6 +2903,8 @@ function enhanceCodeBlocks(el) {
         pre.parentNode?.insertBefore(wrapper, pre)
         wrapper.appendChild(header)
         wrapper.appendChild(pre)
+
+        if (growing.some((node) => node.contains(codeEl))) return
 
         // Grammar is fetched on demand, so this resolves after a network
         // round trip for a language not seen before.

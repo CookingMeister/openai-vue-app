@@ -179,8 +179,10 @@ const renderOpenFenceTail = (contentEl, state, text) => {
     return true
 }
 
+// Returns the nodes that are still being written. The caller may wrap those, one
+// for one, but must not replace what is inside them.
 export const renderStreamingMarkdown = (contentEl, text) => {
-    if (!contentEl) return
+    if (!contentEl) return []
 
     let state = streamRenderState.get(contentEl)
 
@@ -208,13 +210,15 @@ export const renderStreamingMarkdown = (contentEl, text) => {
         state.frozenCount = contentEl.childNodes.length
     }
 
-    if (state.fence && renderOpenFenceTail(contentEl, state, text)) return
+    if (!state.fence || !renderOpenFenceTail(contentEl, state, text)) {
+        // Ordinary tail: a single unfinished block, so re-parsing it is cheap.
+        dropLiveNodes(contentEl, state)
 
-    // Ordinary tail: a single unfinished block, so re-parsing it is cheap.
-    dropLiveNodes(contentEl, state)
-
-    const tail = text.slice(state.committedLen)
-    if (tail.trim()) {
-        contentEl.appendChild(parseMarkdownToFragment(tail))
+        const tail = text.slice(state.committedLen)
+        if (tail.trim()) {
+            contentEl.appendChild(parseMarkdownToFragment(tail))
+        }
     }
+
+    return [...contentEl.childNodes].slice(state.frozenCount)
 }
