@@ -27,6 +27,7 @@ def test_model_context_and_thinking_levels_are_known_at_once(open_chat):
     names = chat.page.locator('.model-option').all_inner_texts()
     assert len(names) == 2
     assert '262,144 context' in names[0] and 'Loaded' not in names[1]
+    assert not chat.page.locator('.model-eject').count(), 'Strata cannot eject'
     option.click()
 
     # The same after a reload, without asking the server again.

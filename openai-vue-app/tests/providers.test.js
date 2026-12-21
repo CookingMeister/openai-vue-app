@@ -7,7 +7,7 @@ import { useChatStream } from '../src/composables/useChatStream.js'
 import registry from '../../server/services/modelService.js'
 import chat from '../../server/services/chatService.js'
 import title from '../../server/services/titleService.js'
-import { discover, generationOptions, inspectModel, loadModel, readRunning } from '../../server/services/ollama.js'
+import { discover, generationOptions, inspectModel, loadModel, readRunning, unloadModel } from '../../server/services/ollama.js'
 
 // No HTTP listeners or network: route both sides of fetch in memory.
 function sink() {
@@ -200,6 +200,37 @@ test('loading a model reveals the context it gets', async t => {
     const invalid = sink()
     await loadModel({ params: { provider: 'local' }, body: {} }, invalid)
     assert.equal(invalid.code, 400)
+})
+
+test('ejecting a model unloads it and reports what is still loaded', async t => {
+    const sent = []
+    let failing = ''
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+        sent.push([url, init.body && JSON.parse(init.body)])
+        if (failing && url.endsWith(failing)) return new Response('', { status: 500 })
+        return url.endsWith('/api/ps')
+            ? Response.json({ models: [{ name: 'other:1', context_length: 8192 }] })
+            : Response.json({ done: true, done_reason: 'unload' })
+    })
+    const eject = async (provider, body) => {
+        const res = sink()
+        await unloadModel({ params: { provider }, body }, res)
+        return res
+    }
+
+    const done = await eject('local', { model: 'big:1' })
+    assert.match(sent[0][0], /\/api\/generate$/)
+    assert.deepEqual(sent[0][1], { model: 'big:1', keep_alive: 0, stream: false })
+    assert.deepEqual(done.data.running, [{ name: 'other:1', contextWindow: 8192 }])
+
+    for (failing of ['/api/generate', '/api/ps']) {
+        assert.equal((await eject('local', { model: 'big:1' })).code, 502)
+    }
+
+    const count = sent.length
+    assert.equal((await eject('local', {})).code, 400)
+    assert.equal((await eject('strata', { model: 'big:1' })).code, 400)
+    assert.equal(sent.length, count)
 })
 
 test('small contexts retain history and short prompts do not inflate the estimate', () => {

@@ -27,6 +27,42 @@ def test_unreachable_backend_is_explained_in_plain_words(open_chat):
     assert 'JSON' not in message.inner_text()
 
 
+def test_ejecting_a_model_frees_it_and_keeps_the_menu_open(open_chat):
+    chat = open_chat('cold:1')
+    chat.ask_and_wait('hello there')
+    chat.open_model_menu()
+    chat.page.get_by_label('Refresh models').click()
+    row = chat.page.locator('.model-option-row', has_text='cold:1')
+    row.get_by_text('Loaded · 131,072 context').wait_for()
+    assert chat.page.locator('.model-eject').count() == 2, 'only loaded models can be ejected'
+
+    # Its tooltip is showing, and has to go along with the button without an error.
+    chat.page.get_by_label('Eject cold:1').hover()
+    chat.page.locator('.tooltip.show', has_text='free its memory').wait_for()
+    chat.page.wait_for_timeout(300)
+    chat.page.get_by_label('Eject cold:1').click()
+    chat.page.locator('.toast', has_text='cold:1 ejected').wait_for()
+    chat.page.wait_for_function("!document.querySelector('.tooltip')")
+    assert received('EJECT')[-1] == 'cold:1'
+    assert row.is_visible() and 'Loaded' not in row.inner_text()
+    assert chat.page.get_by_label('Eject cold:1').count() == 0
+    assert '131.1k' in chat.page.locator('.model-control-footer').inner_text(), 'forgot the context'
+
+    # The fake server never lets go of this one, like a model that is answering.
+    chat.page.get_by_label('Eject ok:1').click()
+    chat.page.locator('.toast', has_text='ok:1 is still in use').wait_for()
+    assert chat.page.get_by_label('Eject ok:1').is_enabled()
+
+    chat.page.route('**/unload', lambda route: route.fulfill(status=502, json={'error': 'No luck'}))
+    chat.page.get_by_label('Eject ok:1').click()
+    chat.page.locator('.toast', has_text='No luck').wait_for()
+
+    chat.page.locator('.model-control-menu').get_by_text('cold:1').first.click()
+    chat.ask_and_wait('hello again')
+    chat.open_model_menu()
+    assert 'Loaded' in row.inner_text(), 'a question loads it again'
+
+
 # --- Thinking ---
 
 

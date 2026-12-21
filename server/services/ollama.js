@@ -209,6 +209,36 @@ export const loadModel = async (req, res) => {
     }
 }
 
+// Frees the memory a model takes up. Ollama lets one that is answering finish first,
+// so it can still be listed as loaded here.
+export const unloadModel = async (req, res) => {
+    const { provider } = req.params
+    const model = req.body?.model
+
+    if (!validSelection(provider, model)) {
+        res.status(400).json({ error: 'Invalid model or profile' })
+        return
+    }
+
+    try {
+        const response = await request(
+            provider,
+            'generate',
+            { model, keep_alive: 0, stream: false },
+            AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+        )
+        await response.json()
+    } catch {
+        res.status(502).json({ error: 'Cannot eject this model. Check the Ollama server.' })
+        return
+    }
+
+    const running = await listRunning(provider)
+
+    if (running) res.json({ running })
+    else res.status(502).json({ error: 'Cannot tell if the model was ejected. Refresh the list.' })
+}
+
 // Newer servers list what `think` accepts for each model, and [false] there
 // means it cannot think at all. Older ones only say whether it can, so the
 // values stay null and the client offers plain on and off.

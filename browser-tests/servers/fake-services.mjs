@@ -286,7 +286,12 @@ const routes = {
     '/strata/v1/models': strataModels,
     '/strata/v1/chat/completions': strataChat,
     '/api/chat': chat,
-    '/api/generate': ({ model }, res, json) => {
+    '/api/generate': ({ model, keep_alive: keepAlive }, res, json) => {
+        if (keepAlive === 0) {
+            record('EJECT', model)
+            loaded.delete(model)
+            return json({ done: true, done_reason: 'unload' })
+        }
         record('LOAD', model)
         loaded.add(model)
         json({ done: true, done_reason: 'load' })
