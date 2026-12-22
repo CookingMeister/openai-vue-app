@@ -1,12 +1,16 @@
 """What only OpenAI models do. Their requests are answered in the browser."""
 
 import json
+from base64 import b64decode, b64encode
 
 from support import SOME_TEXT, fake_openai, sse
 
 # The smallest valid PNG.
 PICTURE = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+# The same picture to look at, but other bytes, so a test can tell which one was sent.
+CHANGED_PICTURE = b64encode(b64decode(PICTURE) + b'changed').decode()
 GENERATE = '**/api/image/generate-image'
+EDIT = '**/api/image/edit-image'
 
 
 def ask(chat, *events):
@@ -130,7 +134,7 @@ def test_next_prompt_changes_the_image_picked_for_editing(open_chat):
         route.fulfill(json={'b64_json': PICTURE})
 
     chat.page.route(GENERATE, lambda route: route.fulfill(json={'b64_json': PICTURE}))
-    chat.page.route('**/api/image/edit-image', edited)
+    chat.page.route(EDIT, edited)
     ask_for_image(chat)
     chat.page.get_by_role('button', name='Edit image', exact=True).click()
     assert chat.page.locator('.chat-image.is-editing').count() == 1
@@ -141,6 +145,85 @@ def test_next_prompt_changes_the_image_picked_for_editing(open_chat):
     assert len(sent) == 1 and b'make it blue' in sent[0]
     assert chat.page.locator('.user-message').last.inner_text() == 'Edit image: make it blue'
     chat.page.locator('.chat-image.is-editing').wait_for(state='detached')
+
+
+def rewrite_last_prompt(chat, text):
+    """Resends the last prompt with other words, and returns the words offered for change."""
+    chat.page.locator('.user-message').last.hover()
+    chat.page.locator('.user-actions .bi-pencil').last.click()
+    box = chat.page.get_by_label('Edit message')
+    offered = box.input_value()
+    box.fill(text)
+    box.press('Enter')
+    return offered
+
+
+def test_rewritten_image_edit_changes_the_same_picture(open_chat):
+    chat = open_chat()
+    chats = fake_openai(chat)
+    sent = []
+
+    def edited(route):
+        sent.append(route.request.post_data_buffer)
+        route.fulfill(json={'b64_json': CHANGED_PICTURE})
+
+    chat.page.route(GENERATE, lambda route: route.fulfill(json={'b64_json': PICTURE}))
+    chat.page.route(EDIT, edited)
+    ask_for_image(chat)
+    chat.page.get_by_role('button', name='Edit image', exact=True).click()
+    chat.ask('make it blue')
+    chat.page.locator('.chat-image').nth(1).wait_for()
+    chat.page.wait_for_timeout(300)
+
+    # What the picture was made from has to survive a restart.
+    chat.load()
+    chat.open_saved()
+    chat.page.locator('.chat-image').nth(1).wait_for()
+    offered = rewrite_last_prompt(chat, 'make it green')
+    chat.wait()
+
+    assert chats == []
+    assert offered == 'make it blue'
+    chat.page.get_by_text('a red cat - make it green', exact=True).wait_for()
+    assert len(sent) == 2 and b'make it green' in sent[1] and b'make it blue' not in sent[1]
+    assert b64decode(PICTURE) in sent[1] and b64decode(CHANGED_PICTURE) not in sent[1]
+    assert chat.page.locator('.user-message').last.inner_text() == 'Edit image: make it green'
+    assert '2/2' in chat.page.locator('.user-action-row').last.inner_text()
+
+
+def test_rewritten_image_prompt_makes_a_picture(open_chat):
+    chat = open_chat()
+    chats = fake_openai(chat)
+    sent = []
+
+    def made(route):
+        sent.append(route.request.post_data_json['prompt'])
+        if len(sent) == 1:
+            route.fulfill(status=500, json={'error': 'nope'})
+        else:
+            route.fulfill(json={'b64_json': PICTURE})
+
+    chat.page.route(GENERATE, made)
+    ask_for_image(chat)
+    chat.page.locator('.message-error').wait_for()
+    # The answer decides, not what the message box is set to now.
+    chat.page.locator('.pill .close').click()
+    offered = rewrite_last_prompt(chat, 'a blue cat')
+    chat.wait()
+
+    assert chats == []
+    assert offered == 'a red cat'
+    assert sent == ['a red cat', 'a blue cat']
+    chat.page.wait_for_selector('.chat-image')
+
+
+def test_rewritten_question_is_still_a_question(open_chat):
+    chat = open_chat()
+    chats = fake_openai(chat)
+    chat.ask_and_wait('hello there')
+    rewrite_last_prompt(chat, 'hello again')
+    chat.wait()
+    assert 'hello again' in json.dumps(chats[-1]['input'])
 
 
 def test_image_has_stats_that_are_saved_and_buttons_within_the_picture(open_chat):
@@ -156,6 +239,17 @@ def test_image_has_stats_that_are_saved_and_buttons_within_the_picture(open_chat
     button = chat.page.locator('.img-download-btn').last.bounding_box()
     space = picture['x'] + picture['width'] - button['x'] - button['width']
     assert 7 <= space <= 9
+
+    # In one step, as the bubble can still be moving into place.
+    edit, download = chat.page.evaluate("""
+        () => [...document.querySelectorAll('.img-download-btn')].map((button) => {
+            const outer = button.getBoundingClientRect()
+            const icon = button.firstElementChild.getBoundingClientRect()
+            return [outer.width, outer.height, outer.top, icon.width, icon.height]
+        })
+    """)
+    assert edit == download
+    assert edit[3:] == [16, 16]
 
     for _ in range(2):
         chat.page.get_by_role('button', name='Response stats').click()

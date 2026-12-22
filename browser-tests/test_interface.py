@@ -380,3 +380,21 @@ def test_the_message_box_has_room_for_text_on_a_phone(open_chat, width):
             assert box['x'] >= area['x'], part
             assert box['x'] + box['width'] <= area['x'] + area['width'], part
         assert chat.page.locator('#promptInput').evaluate(fits), 'the hint is cut off'
+
+
+def test_buttons_under_an_edited_prompt_can_be_read(open_chat):
+    chat = open_chat('ok:1')
+    chat.ask_and_wait('hello there')
+    accent = style(chat, '.user-message')[1]
+    chat.page.locator('.user-message').hover()
+    chat.page.locator('.user-actions .bi-pencil').click()
+    chat.page.wait_for_timeout(500)
+    bubble = style(chat, '.user-message')[1]
+    cancel, _, _ = style(chat, '.edit-prompt-box .btn-outline-secondary')
+    label, send, _ = style(chat, '.edit-prompt-box .btn-primary')
+    assert contrast(cancel, bubble) >= 4.5
+    assert contrast(label, send) >= 4.5
+    assert contrast(send, bubble) >= 2.5
+
+    chat.page.get_by_role('button', name='Cancel').click()
+    assert style(chat, '.user-message')[1] == accent
