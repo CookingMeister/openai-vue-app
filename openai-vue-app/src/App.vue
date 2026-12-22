@@ -4238,6 +4238,12 @@ main.flex-fill,
     min-width: min(420px, 60vw);
 }
 
+/* Off the accent colour while a prompt is edited: Send has the same blue, and Cancel
+   is too faint on it. */
+.user-message:has(.edit-prompt-box) {
+    background-color: var(--bg-secondary);
+}
+
 .edit-prompt-box textarea {
     background-color: var(--bg-primary);
     color: var(--text-primary);
