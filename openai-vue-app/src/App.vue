@@ -1664,13 +1664,18 @@ async function runImageGeneration(botMsg, prompt) {
     }
 }
 
-function requestImage(prompt) {
-    appendNode({
-        content: prompt,
-        html: '',
-        role: 'user',
-        timestamp: Date.now(),
-    })
+// `parentId` places a rewritten prompt beside the original; without it the
+// prompt follows the last message. The same goes for requestImageEdit.
+function requestImage(prompt, parentId) {
+    appendNode(
+        {
+            content: prompt,
+            html: '',
+            role: 'user',
+            timestamp: Date.now(),
+        },
+        parentId,
+    )
 
     const botMsg = appendImagePlaceholder({
         label: 'Generating image...',
@@ -1728,7 +1733,11 @@ async function runImageEdit(botMsg, instruction, prompt, source) {
     }
 }
 
-async function requestImageEdit(instruction, target) {
+// In front of the instruction in the transcript, where it would otherwise not say
+// that it is about a picture.
+const IMAGE_EDIT_LABEL = 'Edit image: '
+
+async function requestImageEdit(instruction, target, parentId) {
     // The stored prompt keeps the subject from the image being edited, so a
     // caption and a download filename still say what the picture is after
     // several passes -- the instruction alone ("make it snow") would not.
@@ -1736,12 +1745,15 @@ async function requestImageEdit(instruction, target) {
         ? `${target.prompt} - ${instruction}`
         : instruction
 
-    appendNode({
-        content: `Edit image: ${instruction}`,
-        html: '',
-        role: 'user',
-        timestamp: Date.now(),
-    })
+    appendNode(
+        {
+            content: IMAGE_EDIT_LABEL + instruction,
+            html: '',
+            role: 'user',
+            timestamp: Date.now(),
+        },
+        parentId,
+    )
 
     const botMsg = appendImagePlaceholder({
         label: 'Editing image...',
@@ -1756,9 +1768,9 @@ async function requestImageEdit(instruction, target) {
     try {
         await runImageEdit(botMsg, instruction, composedPrompt, target)
     } finally {
-        // Only the composer's pill is dismissed here; a regeneration does not
-        // go through this path and leaves whatever the user was aiming at.
-        editingImage.value = null
+        // Only the pill this edit was sent from. A rewritten prompt has its own
+        // target and leaves whatever the user is aiming at.
+        if (editingImage.value === target) editingImage.value = null
     }
 }
 
@@ -1803,6 +1815,28 @@ async function retryImageMessage(botMsg, userMsg) {
     } else {
         await runImageGeneration(fresh, prompt)
     }
+}
+
+// The picture a prompt was answered with, or null if the answer is text. A failed
+// request counts as well: it is still a picture that was asked for.
+const imageAnswerTo = (userMsg) => {
+    const answer = getNode(getNode(userMsg.id)?.activeChild)
+    return answer?.isImage ? answer : null
+}
+
+// Runs a rewritten image prompt as what it was: another picture, or another change
+// to the same source image. The chat model would answer it with prose.
+function resendImagePrompt(prompt, answer, parentId) {
+    if (answer.imageOp !== 'edit') return requestImage(prompt, parentId)
+
+    // The caption holds the subject and then the old instruction. Only the subject
+    // goes in front of the new one.
+    const oldInstruction = ` - ${answer.imageInstruction}`
+    const subject = answer.imagePrompt.endsWith(oldInstruction)
+        ? answer.imagePrompt.slice(0, -oldInstruction.length)
+        : ''
+
+    return requestImageEdit(prompt, { id: answer.imageSourceId, prompt: subject }, parentId)
 }
 
 // --- Chat Send ---
@@ -2371,8 +2405,11 @@ async function onDeleteMessage(botMsg) {
 function beginEditPrompt(msg) {
     if (refuseWhileBusy()) return
 
+    // The label is put back when it is sent.
+    const isImageEdit = imageAnswerTo(msg)?.imageOp === 'edit'
+
     editingMessageId.value = msg.id
-    editDraft.value = msg.content
+    editDraft.value = isImageEdit ? msg.content.replace(IMAGE_EDIT_LABEL, '') : msg.content
 }
 
 function cancelEditPrompt() {
@@ -2400,7 +2437,18 @@ async function confirmEditPrompt(msg) {
     const node = getNode(msg.id)
     if (!node) return
 
+    const imageAnswer = imageAnswerTo(msg)
+    if (imageAnswer && isLocal.value) {
+        showToast('Select OpenAI to resend an image prompt.', { type: 'warning' })
+        return
+    }
+
     cancelEditPrompt()
+
+    if (imageAnswer) {
+        await resendImagePrompt(newPrompt, imageAnswer, node.parentId)
+        return
+    }
 
     // Same parent as the prompt being rewritten, so both versions answer the
     // same history and the switcher can move between them.

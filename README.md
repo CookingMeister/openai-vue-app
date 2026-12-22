@@ -80,7 +80,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 - Images render at a readable size in the transcript; click one to open the full-resolution version in a new tab
 - Edit any image you've generated: the button on it aims the composer at that image, and your next prompt becomes the edit instruction. The pill clears when you dismiss it or when the edit completes
 - Edits go through `/v1/images/edits`, which re-renders the whole frame from your instruction rather than patching a region, so successive passes drift from the original. Captions and download names keep the original subject alongside each instruction
-- Regenerate on a picture repeats the request that made it (a generation from the same prompt, an edit from the same instruction against the same source image), and the new attempt lands beside the old one as a branch
+- Regenerate on a picture repeats the request that made it (a generation from the same prompt, an edit from the same instruction against the same source image), and the new attempt lands beside the old one as a branch. Rewriting the prompt of a picture does the same with the new words
 - Images are stored as bytes in IndexedDB, in a separate object store so conversation records stay small
 
 ### Conversations
