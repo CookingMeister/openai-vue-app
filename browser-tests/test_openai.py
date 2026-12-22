@@ -240,6 +240,17 @@ def test_image_has_stats_that_are_saved_and_buttons_within_the_picture(open_chat
     space = picture['x'] + picture['width'] - button['x'] - button['width']
     assert 7 <= space <= 9
 
+    # In one step, as the bubble can still be moving into place.
+    edit, download = chat.page.evaluate("""
+        () => [...document.querySelectorAll('.img-download-btn')].map((button) => {
+            const outer = button.getBoundingClientRect()
+            const icon = button.firstElementChild.getBoundingClientRect()
+            return [outer.width, outer.height, outer.top, icon.width, icon.height]
+        })
+    """)
+    assert edit == download
+    assert edit[3:] == [16, 16]
+
     for _ in range(2):
         chat.page.get_by_role('button', name='Response stats').click()
         text = chat.page.locator('.stats-popover').inner_text()

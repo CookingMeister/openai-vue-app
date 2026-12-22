@@ -313,7 +313,7 @@
 
                                             <!-- Edit button (left of download button): aims the next
                                                  composer prompt at this image. -->
-                                            <button class="btn btn-outline-secondary img-download-btn px-2"
+                                            <button class="btn btn-outline-secondary img-download-btn"
                                                 style="position: absolute; top: 8px; right: 48px; opacity: 0.8; z-index: 21;"
                                                 @click="beginImageEdit(msg.imageInfo)" :disabled="!msg.imageUrl"
                                                 aria-label="Edit image" v-bs-tooltip="'Edit image'">
@@ -321,11 +321,11 @@
                                             </button>
 
                                             <!-- Download button: -->
-                                            <button class="btn btn-sm btn-outline-secondary img-download-btn "
-                                                style="position: absolute; top: 8px; right: 8px; opacity: 0.8; z-index: 20; padding-bottom: 4px;"
+                                            <button class="btn btn-outline-secondary img-download-btn"
+                                                style="position: absolute; top: 8px; right: 8px; opacity: 0.8; z-index: 20;"
                                                 @click="downloadImage(msg.imageUrl, msg.imagePrompt)"
                                                 v-bs-tooltip="'Download image'">
-                                                <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22"
+                                                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"
                                                     fill="currentColor" class="bi bi-download" viewBox="0 0 16 16">
                                                     <path
                                                         d="M.5 9.9V14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V9.9a.5.5 0 0 0-1 0V14a1 1 0 0 1-1 1H2.5a1 1 0 0 1-1-1V9.9a.5.5 0 0 0-1 0z" />
@@ -4886,9 +4886,19 @@ pre[class*="language-"] {
     background: rgba(40, 40, 56, 0.65);
     color: #f9fafb;
     border-radius: .375rem;
-    padding: .2rem .35rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
     transition: background 0.18s, opacity 0.22s;
     box-shadow: 0 1px 8px #0002;
+}
+
+.img-block-wrapper .img-download-btn .bi {
+    font-size: 16px;
+    line-height: 1;
 }
 
 .img-block-wrapper .img-download-btn:hover,
