@@ -77,6 +77,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 - Generate with `gpt-image-2.6-sunburst` by switching the composer to image mode and describing what you want
 - Size and quality are picked in Image Settings, from the sidebar: square, landscape, portrait, widescreen or tall, some of them also large, and low / medium / high / auto quality. The choice is saved per browser, and the server validates it against the same lists before forwarding
 - Per-image stats: model, size, quality, token counts and time to complete
+- Stop ends a request that is taking too long, for a new picture or an edit
 - Images render at a readable size in the transcript; click one to open the full-resolution version in a new tab
 - Edit any image you've generated: the button on it aims the composer at that image, and your next prompt becomes the edit instruction. The pill clears when you dismiss it or when the edit completes
 - Edits go through `/v1/images/edits`, which re-renders the whole frame from your instruction rather than patching a region, so successive passes drift from the original. Captions and download names keep the original subject alongside each instruction

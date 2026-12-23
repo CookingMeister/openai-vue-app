@@ -5,7 +5,7 @@
                 <button class="btn btn-outline-secondary sidebar-toggle-btn" type="button"
                     aria-label="Toggle Sidebar" :aria-expanded="String(sidebarOpen)"
                     v-bs-tooltip="sidebarOpen ? '' : 'Toggle Sidebar'"
-                    @click="sidebarOpen = !sidebarOpen">
+                    @click="toggleSidebar">
                     <i class="bi bi-list" aria-hidden="true"></i>
                 </button>
 
@@ -35,7 +35,8 @@
                         </button>
                         <div class="conversation-menu-wrap dropdown">
                             <button class="conversation-menu-btn" type="button" data-bs-toggle="dropdown"
-                                data-bs-auto-close="true" aria-expanded="false" aria-label="Conversation actions">
+                                data-bs-auto-close="true" aria-expanded="false"
+                                :aria-label="`Actions for ${conv.title}`">
                                 <i class="bi bi-three-dots" aria-hidden="true"></i>
                             </button>
                             <ul class="dropdown-menu dropdown-menu-end shadow">
@@ -259,9 +260,10 @@
                     </div>
 
                     <div class="d-flex align-items-center gap-3">
-                        <div id="connectionStatus" class="d-flex align-items-center gap-2">
-                            <div :class="['status-dot', connectionDotClass, 'ms-2 me-1']"></div>
-                            <small class="connection-text" style="color: var(--text-muted)">{{ connectionText }}</small>
+                        <div v-if="serverIsMissing" id="connectionStatus" role="status"
+                            class="d-flex align-items-center gap-2">
+                            <div class="status-dot bg-danger ms-2 me-1"></div>
+                            <small class="connection-text">Cannot reach the server</small>
                         </div>
                         <button class="btn btn-outline-secondary header-btn" type="button"
                             aria-label="Export as Markdown"
@@ -325,7 +327,7 @@
                                             <button class="btn btn-outline-secondary img-download-btn"
                                                 style="position: absolute; top: 8px; right: 8px; opacity: 0.8; z-index: 20;"
                                                 @click="downloadImage(msg.imageUrl, msg.imagePrompt)"
-                                                v-bs-tooltip="'Download image'">
+                                                aria-label="Download image" v-bs-tooltip="'Download image'">
                                                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"
                                                     fill="currentColor" class="bi bi-download" viewBox="0 0 16 16">
                                                     <path
@@ -417,7 +419,8 @@
                                                 </button>
                                             </fieldset>
                                             <button type="button" class="msg-action"
-                                                v-bs-tooltip="{ title: 'Delete this exchange', placement: 'bottom' }" :disabled="busy"
+                                                v-bs-tooltip="{ title: 'Delete this exchange', placement: 'bottom' }"
+                                                aria-label="Delete this exchange" :disabled="busy"
                                                 @click="onDeleteMessage(msg)">
                                                 <i class="bi bi-trash"></i>
                                             </button>
@@ -433,10 +436,12 @@
                                                  is just error text, keeps its copy button. -->
                                             <button v-if="!msg.imageUrl" type="button" class="msg-action"
                                                 v-bs-tooltip="{ title: 'Copy answer', placement: 'bottom' }"
+                                                aria-label="Copy answer"
                                                 @click="onCopyMessage(msg)">
                                                 <i :class="copiedMessageId === msg.id ? 'bi bi-check2' : 'bi bi-copy'"></i>
                                             </button>
                                             <button type="button" class="msg-action" v-bs-tooltip="{ title: 'Regenerate', placement: 'bottom' }"
+                                                aria-label="Regenerate"
                                                 :disabled="busy" @click="onRetryMessage(msg)">
                                                 <i class="bi bi-arrow-clockwise"></i>
                                             </button>
@@ -508,10 +513,12 @@
                                 </fieldset>
                                 <div class="message-actions user-actions">
                                     <button type="button" class="msg-action" v-bs-tooltip="{ title: 'Copy prompt', placement: 'bottom' }"
+                                        aria-label="Copy prompt"
                                         @click="onCopyMessage(msg)">
                                         <i :class="copiedMessageId === msg.id ? 'bi bi-check2' : 'bi bi-copy'"></i>
                                     </button>
                                     <button type="button" class="msg-action" v-bs-tooltip="{ title: 'Edit and resend', placement: 'bottom' }"
+                                        aria-label="Edit and resend"
                                         :disabled="busy" @click="beginEditPrompt(msg)">
                                         <i class="bi bi-pencil"></i>
                                     </button>
@@ -694,7 +701,7 @@
                             </div>
 
                             <button id="sendBtn"
-                                :disabled="!canStop && (!modelsLoaded || isSending || input.trim().length < 2)"
+                                :disabled="!canStop && (!modelsLoaded || isSending || !input.trim())"
                                 :class="['btn', 'd-flex', 'align-items-center', 'gap-1', 'control-h-36', canStop ? 'btn-danger' : 'btn-primary']"
                                 v-bs-tooltip="canStop ? 'Stop (abort current response)' : ''"
                                 @click="onSendOrStop">
@@ -959,7 +966,8 @@ const chatContainer = ref(null)
 const isSending = ref(false)
 // The image an edit prompt applies to, or null when the composer generates.
 const editingImage = ref(null)
-const connectionStatus = ref('disconnected')
+// The app's own server. A question that fails says so itself.
+const serverIsMissing = ref(false)
 
 const {
     registry,
@@ -1142,8 +1150,36 @@ const clearPromptMode = () => {
     nextTick(() => promptInput.value?.focus())
 }
 
-// Always start collapsed; the toggle in the sidebar top opens it.
-const sidebarOpen = ref(false)
+// Beside the chat on a wide screen, where it stays as it was left. On a narrow one it
+// covers the chat, so there it starts closed and closes again after a choice.
+const SIDEBAR_STORAGE_KEY = 'chatApp.sidebarOpen'
+const wideScreen = window.matchMedia('(min-width: 992px)')
+
+const wasSidebarOpen = () => {
+    try {
+        return wideScreen.matches && localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true'
+    } catch {
+        return false
+    }
+}
+
+const sidebarOpen = ref(wasSidebarOpen())
+wideScreen.addEventListener('change', () => { sidebarOpen.value = wasSidebarOpen() })
+
+const toggleSidebar = () => {
+    sidebarOpen.value = !sidebarOpen.value
+    if (!wideScreen.matches) return
+
+    try {
+        localStorage.setItem(SIDEBAR_STORAGE_KEY, String(sidebarOpen.value))
+    } catch (err) {
+        console.warn('Could not remember the sidebar:', err)
+    }
+}
+
+const uncoverChat = () => {
+    if (!wideScreen.matches) sidebarOpen.value = false
+}
 const editingMessageId = ref(null)
 const editDraft = ref('')
 
@@ -1191,26 +1227,15 @@ const vStreamMarkdown = {
 }
 
 // --- Computed ---
-const connectionDotClass = computed(() =>
-    connectionStatus.value === 'connected'
-        ? 'bg-success'
-        : connectionStatus.value === 'connecting'
-            ? 'bg-warning status-connecting'
-            : 'bg-secondary'
-)
-const connectionText = computed(() =>
-    connectionStatus.value.charAt(0).toUpperCase() + connectionStatus.value.slice(1)
-)
-
 // A turn is sending from the moment it starts until it is saved; streaming is
 // the stretch in the middle that can be stopped. Anything that would change the
 // tree under a turn in progress has to wait for the whole of it.
 const busy = computed(() => isSending.value || isStreaming.value)
 
-// What a turn does before streaming, such as loading the model and searching the
-// documents, can take minutes and is stopped with this.
-const preparation = shallowRef(null)
-const canStop = computed(() => isStreaming.value || !!preparation.value)
+// Stops what is not a stream but can take minutes as well: what a turn does first, such
+// as loading the model and searching the documents, and a request for an image.
+const longTask = shallowRef(null)
+const canStop = computed(() => isStreaming.value || !!longTask.value)
 
 const refuseWhileBusy = () => {
     if (!busy.value) return false
@@ -1445,7 +1470,7 @@ onMounted(async () => {
         // Without the registry there is no model to send to, so surface it
         // rather than failing later inside send().
         status.value = `Could not load models: ${err.message}`
-        connectionStatus.value = 'disconnected'
+        serverIsMissing.value = true
         showToast(`Could not load models: ${err.message}`, { type: 'error', autohide: false })
     }
 })
@@ -1521,7 +1546,7 @@ function onInputKeydown(e) {
     // Enter also confirms an IME composition, which is not a send.
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault()
-        if (!busy.value && input.value.trim().length >= 2) send()
+        if (!busy.value && input.value.trim()) send()
     }
 }
 
@@ -1583,7 +1608,7 @@ async function readImageResponse(response, startTime) {
     }
 }
 
-async function generateImage(prompt) {
+async function generateImage(prompt, signal) {
     const startTime = Date.now()
     const response = await fetch('/api/image/generate-image', {
         method: 'POST',
@@ -1592,7 +1617,8 @@ async function generateImage(prompt) {
             prompt,
             size: imageSettings.size,
             quality: imageSettings.quality,
-        })
+        }),
+        signal,
     })
 
     return readImageResponse(response, startTime)
@@ -1602,9 +1628,7 @@ async function generateImage(prompt) {
 
 // Takes the Blob we already hold; there is no remote url to fetch. The
 // whole frame is reworked, which is exactly what "iterate on this image" means.
-async function generateImageEdit(sourceBlob, prompt) {
-    if (!sourceBlob) throw new Error('No source image to edit.')
-
+async function generateImageEdit(sourceBlob, prompt, signal) {
     const startTime = Date.now()
     const formData = new FormData()
     formData.append('image', sourceBlob, 'image.png')
@@ -1614,7 +1638,8 @@ async function generateImageEdit(sourceBlob, prompt) {
 
     const response = await fetch('/api/image/edit-image', {
         method: 'POST',
-        body: formData
+        body: formData,
+        signal,
     })
 
     return readImageResponse(response, startTime)
@@ -1677,7 +1702,6 @@ const settleImageMessage = async (botMsg, { blob, stats }, prompt) => {
     botMsg.stats = stats
 
     status.value = 'Image generated'
-    connectionStatus.value = 'connected'
 
     // Ahead of the conversation, as other tabs look for the image once that is saved.
     // It is cleaned up with its chat, which got its id when the request was sent.
@@ -1690,28 +1714,46 @@ const settleImageMessage = async (botMsg, { blob, stats }, prompt) => {
     await persistCurrentConversation()
 }
 
-const failImageMessage = async (botMsg, error) => {
+const failImageMessage = async (botMsg, error, isStopped) => {
     botMsg.pending = false
     botMsg.content = ''
-    reportFailure(botMsg, error)
+
+    if (isStopped) {
+        // Saved like an error, or the bubble would be empty after a reload.
+        botMsg.errorText = 'Stopped before the image was ready.'
+        botMsg.html = renderAnswerHtml('', botMsg.errorText)
+        status.value = 'Stopped'
+    } else {
+        reportFailure(botMsg, error)
+    }
+
     await persistCurrentConversation()
 }
 
-async function runImageGeneration(botMsg, prompt) {
+// `request` gets a signal that stops it and resolves with the image. `prompt` is what
+// the image is saved under.
+async function runImageRequest(botMsg, prompt, request) {
+    const { signal } = (longTask.value = new AbortController())
     scrollToBottom()
     isSending.value = true
-    connectionStatus.value = 'connecting'
-    status.value = 'Requesting image...'
     persistCurrentConversation({ underway: true })
 
     try {
-        const image = await generateImage(prompt)
+        const image = await request(signal)
+        // From here on there is nothing to stop.
+        longTask.value = null
         await settleImageMessage(botMsg, image, prompt)
     } catch (error) {
-        await failImageMessage(botMsg, error)
+        await failImageMessage(botMsg, error, signal.aborted)
     } finally {
+        longTask.value = null
         isSending.value = false
     }
+}
+
+function runImageGeneration(botMsg, prompt) {
+    status.value = 'Requesting image...'
+    return runImageRequest(botMsg, prompt, (signal) => generateImage(prompt, signal))
 }
 
 // `parentId` places a rewritten prompt beside the original; without it the
@@ -1762,26 +1804,16 @@ function clearImageEdit() {
     nextTick(() => promptInput.value?.focus())
 }
 
-async function runImageEdit(botMsg, instruction, prompt, source) {
-    scrollToBottom()
-    isSending.value = true
-    connectionStatus.value = 'connecting'
+function runImageEdit(botMsg, instruction, prompt, source) {
     status.value = 'Editing image...'
-    persistCurrentConversation({ underway: true })
-
-    try {
+    return runImageRequest(botMsg, prompt, async (signal) => {
         const sourceBlob = source?.blob || (source?.id ? await getImageBlob(source.id) : null)
         if (!sourceBlob) throw new Error('No source image to edit.')
 
         // Only the instruction is sent: the model already has the picture, and
         // restating the original description pulls it back toward that image.
-        const image = await generateImageEdit(sourceBlob, instruction)
-        await settleImageMessage(botMsg, image, prompt)
-    } catch (error) {
-        await failImageMessage(botMsg, error)
-    } finally {
-        isSending.value = false
-    }
+        return generateImageEdit(sourceBlob, instruction, signal)
+    })
 }
 
 // In front of the instruction in the transcript, where it would otherwise not say
@@ -1970,7 +2002,6 @@ const reportFailure = (botMsg, error) => {
     botMsg.errorText = `Error: ${message}`
     botMsg.html = renderAnswerHtml(botMsg.content, botMsg.errorText)
     status.value = botMsg.errorText
-    connectionStatus.value = 'disconnected'
     showToast(message, { type: 'error' })
 }
 
@@ -1999,7 +2030,6 @@ const SAVE_INTERVAL_MS = 3000
 // `think` overrides the model's thinking setting for this turn only.
 async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefined }) {
     isSending.value = true
-    connectionStatus.value = 'connecting'
     persistCurrentConversation({ underway: true })
     let lastSave = Date.now()
 
@@ -2019,8 +2049,8 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
     const serverName = activeProvider.value?.server ?? providerLabel.value
     status.value = sendingStatus
 
-    preparation.value = new AbortController()
-    const { signal } = preparation.value
+    longTask.value = new AbortController()
+    const { signal } = longTask.value
 
     // Built excluding the placeholder, so an empty assistant turn is never sent.
     const selectHistory = () =>
@@ -2156,7 +2186,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         tools.read_web_page = noteUse(web.readPage)
     }
 
-    preparation.value = null
+    longTask.value = null
 
     try {
         status.value = sendingStatus
@@ -2210,6 +2240,8 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
                 // incrementally. Assigning html here would re-parse the whole
                 // answer on every delta.
                 botMsg.content = text
+                // OpenAI does not report its stages, as a local server does.
+                status.value = PROVIDER_STAGES.streaming(serverName)
                 keepUp()
 
                 if (Date.now() - lastSave >= SAVE_INTERVAL_MS) {
@@ -2269,8 +2301,6 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         else if (result.stats.truncated) status.value = 'Stopped at length limit'
         else if (result.stats.unfinished) status.value = 'Stopped at search limit'
         else status.value = 'Response completed'
-
-        connectionStatus.value = 'connected'
     } catch (e) {
         reportFailure(botMsg, e)
         botMsg.retryWithoutThinking = e.retryWithoutThinking === true
@@ -2811,7 +2841,7 @@ async function onOpenConversation(id) {
 
     if (!(await showStoredMessages(conv))) return
 
-    sidebarOpen.value = false
+    uncoverChat()
     status.value = 'Conversation loaded'
     await nextTick()
     scrollToBottom()
@@ -2909,7 +2939,7 @@ function onNewChat() {
     addWelcomeMessage()
     input.value = ''
     status.value = 'Ready'
-    sidebarOpen.value = false
+    uncoverChat()
     nextTick(autoResize)
 }
 
@@ -2976,8 +3006,8 @@ function showEmptyChat() {
 }
 
 async function onSendOrStop() {
-    if (preparation.value) {
-        preparation.value.abort()
+    if (longTask.value) {
+        longTask.value.abort()
         return
     }
 
@@ -3049,6 +3079,7 @@ function enhanceCodeBlocks(el, growing = []) {
         const btn = document.createElement('button')
         btn.type = 'button'
         btn.className = 'btn btn-sm btn-outline-secondary copy-btn'
+        btn.setAttribute('aria-label', 'Copy code')
         btn.innerHTML = copyIcon
         btn.addEventListener('click', async () => {
             if (await copyToClipboard(codeEl.textContent, 'Code copied')) {
@@ -3187,7 +3218,7 @@ main .chat-wrapper {
 }
 
 /*************************************************************
-    Status Indicator Dot & Animation
+    Status Indicator Dot
     **************************************************************/
 .status-dot {
     width: 9px;
@@ -3195,22 +3226,8 @@ main .chat-wrapper {
     border-radius: 50%;
 }
 
-@keyframes pulse {
-    0% {
-        box-shadow: 0 0 0 0 rgba(99, 102, 241, 0.7);
-    }
-
-    70% {
-        box-shadow: 0 0 0 10px rgba(99, 102, 241, 0);
-    }
-
-    100% {
-        box-shadow: 0 0 0 0 rgba(99, 102, 241, 0);
-    }
-}
-
-.status-connecting {
-    animation: pulse 1s infinite;
+.connection-text {
+    color: var(--text-secondary);
 }
 
 /* No room beside the model menu. Still there for screen readers. */
@@ -3443,6 +3460,7 @@ main .chat-wrapper {
 
 .conversation-item:hover .conversation-menu-btn,
 .conversation-item.active .conversation-menu-btn,
+.conversation-menu-btn:focus-visible,
 .conversation-menu-btn[aria-expanded="true"] {
     opacity: 1;
 }
@@ -4365,9 +4383,10 @@ main .chat-wrapper {
     cursor: default;
 }
 
-/* Touch devices have no hover, so the row would otherwise be unreachable. */
+/* Touch devices have no hover, so these would otherwise be unreachable. */
 @media (hover: none) {
-    .user-actions {
+    .user-actions,
+    .conversation-menu-btn {
         opacity: 1;
     }
 }
@@ -4773,7 +4792,8 @@ a.citation-chip:focus-visible {
     flex-direction: column;
 }
 
-.code-block-wrapper:hover .copy-btn {
+.code-block-wrapper:hover .copy-btn,
+.copy-btn:focus-visible {
     opacity: 1;
 }
 
@@ -4920,14 +4940,28 @@ pre[class*="language-"] {
     display: inline;
 }
 
-.message-content h1,
-.message-content h2,
-.message-content h3,
-.message-content h4,
-.message-content h5,
-.message-content h6 {
-    padding: 0.5rem 0 0.25rem;
-    margin-left: 0.4rem;
+/* Bootstrap's own sizes are for a page. These stay close to the text of an answer. */
+.message-content :is(h1, h2, h3, h4, h5, h6) {
+    margin: 1rem 0.25rem 0.375rem;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    line-height: 1.35;
+}
+
+.message-content h1 {
+    font-size: 1.25rem;
+}
+
+.message-content h2 {
+    font-size: 1.125rem;
+}
+
+.message-content h3 {
+    font-size: 1rem;
+}
+
+.message-content > :is(h1, h2, h3, h4, h5, h6):first-child {
+    margin-top: 0.25rem;
 }
 
 /*************************************************************

@@ -3,7 +3,14 @@
 import re
 
 import pytest
-from support import WATCH_STATUS, add_document, fake_embeddings, fake_openai, openai_answer
+from support import (
+    WATCH_STATUS,
+    add_document,
+    answer_slowly,
+    fake_embeddings,
+    fake_openai,
+    openai_answer,
+)
 
 RED = 'rgb(240, 117, 128)'
 PANEL = 'rgb(31, 41, 55)'
@@ -199,6 +206,27 @@ def test_progress_is_shown_only_in_the_footer(open_chat):
     assert chat.page.locator('#statusText').get_attribute('role') == 'status'
 
 
+def test_status_says_what_is_happening_with_openai_too(open_chat):
+    chat = open_chat()
+    trouble = chat.page.locator('#connectionStatus')
+    assert trouble.count() == 0, 'nothing is wrong before the first question'
+
+    answer_slowly(chat, lines=20, pause=50)
+    chat.ask('hello there')
+    chat.page.get_by_text('Line 3', exact=True).wait_for()
+    assert chat.page.locator('#statusText').inner_text() == 'Receiving answer from OpenAI'
+    chat.wait()
+    assert chat.page.locator('#statusText').inner_text() == 'Response completed'
+    assert trouble.count() == 0
+
+
+def test_missing_server_is_shown_in_the_header(open_chat):
+    chat = open_chat()
+    chat.page.route('**/api/models', lambda route: route.abort())
+    chat.page.reload()
+    chat.page.locator('#connectionStatus', has_text='Cannot reach the server').wait_for()
+
+
 def dots(chat):
     return chat.page.locator('.typing-dots')
 
@@ -301,12 +329,100 @@ def test_chat_is_exported_from_the_header_and_from_its_menu(open_chat):
     chat.page.locator('.sidebar-toggle-btn').click()
     chat.page.locator('.new-chat-btn').click()
     assert export.is_disabled()
-    chat.page.locator('.sidebar-toggle-btn').click()
     chat.page.wait_for_timeout(350)
     chat.page.locator('.conversation-item').hover()
     chat.page.locator('.conversation-menu-btn').click()
     item = chat.page.locator('.dropdown-item', has_text='Export as Markdown')
     assert exported(chat, item) == (name, text)
+
+
+# --- Sidebar ---
+
+
+def test_sidebar_stays_as_it_was_left_on_a_wide_screen(open_chat):
+    chat = open_chat('ok:1')
+    chats = chat.page.locator('.sidebar-list')
+    assert not chats.is_visible(), 'closed until it is opened once'
+
+    chat.ask_and_wait('hello there')
+    chat.open_saved()
+    assert chats.is_visible(), 'opening a chat closed it'
+    chat.page.locator('.new-chat-btn').click()
+    assert chats.is_visible(), 'a new chat closed it'
+
+    chat.load()
+    assert chats.is_visible()
+    chat.page.locator('.sidebar-toggle-btn').click()
+    chat.load()
+    assert not chats.is_visible()
+
+
+def test_sidebar_makes_way_for_the_chat_on_a_phone(open_chat):
+    chat = open_chat('ok:1')
+    chat.ask_and_wait('hello there')
+    chat.page.locator('.sidebar-toggle-btn').click()
+
+    chat.page.set_viewport_size({'width': 390, 'height': 800})
+    chats = chat.page.locator('.sidebar-list')
+    chats.wait_for(state='hidden')
+    chat.open_saved()
+    assert not chats.is_visible()
+
+    # Closing it there does not change how it was left on the wide screen.
+    chat.page.set_viewport_size({'width': 1300, 'height': 900})
+    chats.wait_for()
+
+
+# --- Keyboard and screen readers ---
+
+# An icon alone is read out as nothing, or as a character of the icon font.
+BUTTONS_WITHOUT_A_NAME = """
+() => [...document.querySelectorAll('button')]
+    .filter((button) => !button.ariaLabel && !/[a-z]/i.test(button.innerText + button.textContent))
+    .map((button) => button.outerHTML)
+"""
+
+
+def test_every_button_has_a_name(open_chat):
+    chat = open_chat()
+    fake_openai(chat, openai_answer('Try this:\n\n```js\nlet a = 1\n```'))
+    chat.ask_and_wait('hello there')
+    chat.page.locator('.sidebar-toggle-btn').click()
+    chat.page.locator('.copy-btn').wait_for()
+    assert chat.page.evaluate(BUTTONS_WITHOUT_A_NAME) == []
+
+
+def test_menu_of_a_chat_shows_when_the_keyboard_reaches_it(open_chat):
+    chat = open_chat('ok:1')
+    chat.ask_and_wait('hello there')
+    chat.page.locator('.new-chat-btn').click()
+    chat.page.locator('.sidebar-toggle-btn').click()
+    menu = chat.page.locator('.conversation-menu-btn')
+    chat.page.locator('.conversation-main').focus()
+    assert menu.evaluate('(button) => getComputedStyle(button).opacity') == '0'
+
+    chat.page.keyboard.press('Tab')
+    chat.page.wait_for_timeout(300)
+    assert menu.evaluate('(button) => getComputedStyle(button).opacity') == '1'
+    assert menu.get_attribute('aria-label') == 'Actions for Fake title'
+
+
+# --- Headings ---
+
+
+def test_headings_stay_close_to_the_text(open_chat):
+    chat = open_chat()
+    levels = range(1, 7)
+    fake_openai(chat, openai_answer('\n\n'.join(f'{"#" * n} Level {n}' for n in levels) + '\n\nText'))
+    chat.ask_and_wait('hello there')
+
+    def size(selector):
+        element = chat.page.locator(f'.bot-message .message-content {selector}').first
+        return element.evaluate('(element) => parseFloat(getComputedStyle(element).fontSize)')
+
+    sizes = [size(f'h{n}') for n in levels]
+    assert sizes == sorted(sizes, reverse=True) and len(set(sizes[:4])) == 4
+    assert max(sizes) <= 20 and min(sizes) > size('p')
 
 
 # --- Tables ---
