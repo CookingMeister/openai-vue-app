@@ -55,6 +55,48 @@ test('failed turns and failed images survive a save and reload', async () => {
     assert.deepEqual(image.image, { id: null, prompt: 'cat', op: 'generate' })
 })
 
+test('a turn that is saved before it ends says so when it is read again', async () => {
+    const tree = await vite.ssrLoadModule('/src/composables/useMessageTree.js')
+    const reload = () => tree.hydrateTree({ tree: JSON.parse(JSON.stringify(tree.serializeTree())) })
+
+    tree.resetTree()
+    tree.appendNode({ role: 'user', content: 'Hi' })
+    const answer = tree.appendNode({ role: 'bot', content: 'Partial', streaming: true })
+    const image = tree.appendNode({ role: 'bot', content: 'Generating image...', isImage: true, pending: true, imagePrompt: 'cat' })
+
+    const [, savedAnswer, savedImage] = tree.serializeTree().nodes
+    assert.match(savedAnswer.errorText, /not finished/)
+    assert.equal(savedAnswer.content, 'Partial')
+    assert.match(savedImage.errorText, /not finished/)
+    assert.equal(savedImage.content, '')
+
+    answer.streaming = false
+    image.pending = false
+    assert.equal(tree.serializeTree().nodes.some((n) => n.errorText || n.interrupted), false)
+
+    // Still marked after another save, which another tab may do.
+    answer.streaming = true
+    assert.equal(reload()[1].interrupted, true)
+    assert.equal(reload()[1].interrupted, true)
+})
+
+test('a chat continued in another tab opens at the end of the branch shown here', async () => {
+    const tree = await vite.ssrLoadModule('/src/composables/useMessageTree.js')
+    const node = (id, parentId, children) => ({ id, parentId, children, activeChild: children.at(-1) ?? null, role: 'user', content: id })
+    const stored = { headId: 'other', nodes: [
+        node('q', null, ['here', 'other']), node('here', 'q', ['next']), node('next', 'here', []), node('other', 'q', []),
+    ] }
+    const shown = () => tree.path.value.map((n) => n.id)
+
+    tree.hydrateTree({ tree: stored }, undefined, 'here')
+    assert.deepEqual(shown(), ['q', 'here', 'next'])
+    tree.hydrateTree({ tree: stored }, undefined, 'gone')
+    assert.deepEqual(shown(), ['q', 'other'])
+
+    tree.deleteSubtree('here')
+    assert.deepEqual([...tree.getHeldIds()].sort(), ['here', 'next', 'other', 'q'])
+})
+
 test('a chat is exported as it reads on screen, whatever its answers contain', async () => {
     const { conversationToMarkdown } = await vite.ssrLoadModule('/src/utils/exportMarkdown.js')
     const node = (id, parentId, role, fields) => ({ id, parentId, role, content: '', ...fields })

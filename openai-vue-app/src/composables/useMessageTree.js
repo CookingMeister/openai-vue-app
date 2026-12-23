@@ -16,10 +16,14 @@ import { ROOT_ID, TREE_VERSION, nextNodeId, conversationTree } from '@/utils/mes
 const nodes = reactive({})
 const headId = ref(ROOT_ID)
 
+// Every node this conversation has had here, deleted ones included. See mergeTrees().
+const heldIds = new Set()
+
 const makeRoot = () => ({ id: ROOT_ID, parentId: null, children: [], activeChild: null })
 
 export const resetTree = () => {
     for (const key of Object.keys(nodes)) delete nodes[key]
+    heldIds.clear()
     nodes[ROOT_ID] = makeRoot()
     headId.value = ROOT_ID
 }
@@ -108,6 +112,7 @@ export const appendNode = (data, parentId = headId.value) => {
         activeChild: null,
     }
 
+    heldIds.add(String(id))
     parent.children.push(id)
     setHead(id)
 
@@ -196,6 +201,16 @@ export const deleteSubtree = (id) => {
 
 // --- Persistence ---
 
+// A copy, as a save goes on while the tree can change.
+export const getHeldIds = () => new Set(heldIds)
+
+// Saved with an answer that is still being written, and replaced by the save at its
+// end. It is only read if that never came, or by another tab in the meantime.
+const NOT_FINISHED =
+    'This was not finished. The page was closed, or another tab is still working on it.'
+
+const isUnderway = (node) => !!(node.streaming || node.pending)
+
 // What goes to IndexedDB. Rendered html, blob urls and the streaming flag are
 // derived or session-scoped, so only the structure and the source text are
 // written.
@@ -210,13 +225,16 @@ export const serializeTree = () => ({
         // Live nodes carry the on-screen role, but a node hydrated without a
         // decorator still carries the stored one, so both spellings map here.
         role: node.role === 'bot' || node.role === 'assistant' ? 'assistant' : 'user',
-        content: node.content,
+        // Until a picture arrives, its text only names the wait.
+        content: node.pending ? '' : node.content,
         timestamp: node.timestamp,
         ...(node.stats ? { stats: node.stats } : {}),
         // Without them an answer's [1] would point at nothing after a reload.
         ...(node.citations?.length ? { citations: node.citations.map((c) => ({ ...c })) } : {}),
         ...(node.webSearch ? { webSearch: node.webSearch } : {}),
         ...(node.errorText ? { errorText: node.errorText } : {}),
+        ...(node.interrupted ? { interrupted: true } : {}),
+        ...(isUnderway(node) ? { errorText: NOT_FINISHED, interrupted: true } : {}),
         // What the buttons under a failed answer depend on.
         ...(node.retryWithoutThinking ? { retryWithoutThinking: true } : {}),
         ...(node.failedModel ? { failedModel: node.failedModel } : {}),
@@ -239,8 +257,9 @@ export const serializeTree = () => ({
 
 // Rebuilds the live tree from a stored conversation, in either shape: a flat
 // message array reads back as a single unbranched trunk.
-// `decorate` supplies the display-only fields the store does not carry.
-export const hydrateTree = (conv, decorate = () => ({})) => {
+// `decorate` supplies the display-only fields the store does not carry. `openAt` is the
+// message to show the conversation at, if not the one it was saved at.
+export const hydrateTree = (conv, decorate = () => ({}), openAt = null) => {
     resetTree()
 
     const stored = conversationTree(conv)
@@ -262,6 +281,7 @@ export const hydrateTree = (conv, decorate = () => ({})) => {
             children: [],
             activeChild: node.activeChild,
         }
+        heldIds.add(String(node.id))
     }
 
     // Restores sibling order, which is what the branch numbering counts.
@@ -277,7 +297,9 @@ export const hydrateTree = (conv, decorate = () => ({})) => {
         }
     }
 
-    setHead(known.has(String(stored.headId)) ? stored.headId : descendToLeaf(ROOT_ID))
+    const head = [openAt, stored.headId].find((id) => known.has(String(id))) ?? ROOT_ID
+    // Down to the end, as another tab may have continued from there.
+    setHead(descendToLeaf(head))
 
     return allNodes()
 }
@@ -285,6 +307,7 @@ export const hydrateTree = (conv, decorate = () => ({})) => {
 export const useMessageTree = () => ({
     path,
     headId,
+    getHeldIds,
     allNodes,
     appendNode,
     getNode,

@@ -172,6 +172,38 @@ def fake_openai(chat, body=None):
     return requests
 
 
+# A stand-in for the network cannot send an answer bit by bit, so the page does it.
+WRITE_SLOWLY = """
+([lines, pause]) => {
+    const fetchForReal = window.fetch
+    window.fetch = (url, options) => {
+        if (!String(url).endsWith('/api/chat')) return fetchForReal(url, options)
+
+        const encoder = new TextEncoder()
+        const body = new ReadableStream({
+            async start(stream) {
+                const send = (event) =>
+                    stream.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\\n\\n`))
+                for (let i = 0; i < lines; i += 1) {
+                    send({ type: 'response.output_text.delta', delta: `Line ${i}\\n\\n` })
+                    await new Promise((resolve) => setTimeout(resolve, pause))
+                }
+                send({ type: 'response.completed', response: { id: 'r', output: [] } })
+                stream.close()
+            },
+        })
+        return Promise.resolve(new Response(body))
+    }
+}
+"""
+
+
+def answer_slowly(chat, lines, pause):
+    """Answers every question on this page with so many lines, and a pause in ms after each."""
+    chat.page.route('**/api/title', lambda route: route.fulfill(json={'title': 'A title'}))
+    chat.page.evaluate(WRITE_SLOWLY, [lines, pause])
+
+
 def fake_embeddings(chat, vector_for=None, fail=False):
     """Returns the batches of text sent for embedding. Replaces an earlier fake."""
     batches = []

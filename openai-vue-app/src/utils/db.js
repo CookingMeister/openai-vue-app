@@ -72,6 +72,22 @@ export const openChatDB = () => {
     return dbPromise
 }
 
+let askedToKeep = false
+
+// Without this, a browser that runs out of disk space may clear the chats by itself.
+// Asked for once there is something to keep, as Firefox shows the user a question. It
+// can be refused, and is not available on plain HTTP over a network.
+export const keepStorage = async () => {
+    if (askedToKeep || !navigator.storage?.persist) return
+    askedToKeep = true
+
+    try {
+        if (!(await navigator.storage.persisted())) await navigator.storage.persist()
+    } catch (err) {
+        console.warn('Could not ask the browser to keep the chats:', err)
+    }
+}
+
 const requestToPromise = (request) =>
     new Promise((resolve, reject) => {
         request.onsuccess = () => resolve(request.result)
@@ -108,17 +124,20 @@ export const getAllConversations = async () => {
     return (rows || []).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
 }
 
-export const putConversation = async (conversation) => {
-    // Vue reactive proxies cannot be structured-cloned, so anything handed to
-    // IndexedDB has to be unwrapped first.
-    const plain = JSON.parse(JSON.stringify(conversation))
+export const getConversation = (id) =>
+    withStore(CONVERSATION_STORE, 'readonly', (store) => requestToPromise(store.get(id)))
 
-    await withStore(CONVERSATION_STORE, 'readwrite', (store) =>
-        requestToPromise(store.put(plain)),
-    )
+// Stores what `change` makes of the stored record, or nothing if it returns nothing.
+// Reading and writing share a transaction, so no other tab can write in between.
+export const updateConversation = (id, change) =>
+    withStore(CONVERSATION_STORE, 'readwrite', async (store) => {
+        const next = change(await requestToPromise(store.get(id)))
 
-    return conversation
-}
+        // Vue reactive proxies cannot be structured-cloned, so anything handed to
+        // IndexedDB has to be unwrapped first.
+        if (next) await requestToPromise(store.put(JSON.parse(JSON.stringify(next))))
+        return next
+    })
 
 export const deleteConversationFromDB = (id) =>
     withStore(CONVERSATION_STORE, 'readwrite', (store) => requestToPromise(store.delete(id)))

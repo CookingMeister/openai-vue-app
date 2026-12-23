@@ -2,14 +2,16 @@ import { ref, computed } from 'vue'
 
 import {
     getAllConversations,
-    putConversation,
+    getConversation,
+    updateConversation,
+    keepStorage,
     deleteConversationFromDB,
     deleteChatFile,
     putImage,
     getImage,
     deleteImagesForConversation,
 } from '@/utils/db.js'
-import { conversationPathMessages, pathFromStoredTree } from '@/utils/messageTree.js'
+import { conversationPathMessages, mergeTrees, pathFromStoredTree } from '@/utils/messageTree.js'
 
 // Conversation persistence. The sidebar list is reactive state.
 //
@@ -74,6 +76,28 @@ export const getFirstExchange = (messages = []) => {
 
 const titleGenerationInFlight = new Set()
 
+const sortByLastUse = () =>
+    conversations.value.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+
+// --- Other tabs ---
+
+let otherTabs = null
+
+// Calls `onChange` with the id of each conversation another tab saves, renames or deletes.
+export const watchOtherTabs = (onChange) => {
+    if (typeof BroadcastChannel === 'undefined') return () => {}
+
+    otherTabs = new BroadcastChannel('chatApp.conversations')
+    otherTabs.onmessage = ({ data }) => onChange(data)
+
+    return () => {
+        otherTabs?.close()
+        otherTabs = null
+    }
+}
+
+const tellOtherTabs = (id) => otherTabs?.postMessage(id)
+
 export const useConversations = () => {
     const loadError = ref(null)
 
@@ -93,17 +117,33 @@ export const useConversations = () => {
         conversations.value.find((c) => c.id === currentConversationId.value),
     )
 
-    // Persists the conversation as it currently stands. Called after every
-    // exchange, so it must be cheap and must never throw into the send path.
+    // Brings the list up to date with what is stored now. Resolves with the stored
+    // conversation, or nothing if it was deleted.
+    const refreshConversation = async (id) => {
+        const stored = await getConversation(id)
+
+        conversations.value = conversations.value.filter((c) => c.id !== id)
+        if (stored) {
+            conversations.value.push(stored)
+            sortByLastUse()
+        }
+
+        return stored
+    }
+
+    // Persists the conversation as it currently stands. Called when a turn starts,
+    // while it is answered and when it ends, so it must be cheap and must never throw
+    // into the send path.
     //
     // Takes the serialized tree: the whole tree is written, not just the branch
     // on screen, so switching away from an arm and back finds it intact. The
     // fallback title reads the selected path, which is the first prompt the
     // user would recognise as this chat.
-    const saveConversation = async (
-        tree,
-        { personaId, titleOverride = null, titleGenerated = false } = {},
-    ) => {
+    //
+    // Resolves with whether another tab had stored messages that are not in `tree`.
+    // They are kept: see mergeTrees(), which `heldIds` is for. Other tabs are not told
+    // of a save that is `underway`, with its answer still being written.
+    const saveConversation = async (tree, { personaId, heldIds = new Set(), underway = false } = {}) => {
         if (!currentConversationId.value) {
             currentConversationId.value = Date.now().toString()
         }
@@ -113,11 +153,8 @@ export const useConversations = () => {
 
         const data = {
             id: currentConversationId.value,
-            title:
-                titleOverride ||
-                existing?.title ||
-                getFallbackConversationTitle(pathFromStoredTree(tree)),
-            titleGenerated: titleOverride ? !!titleGenerated : !!existing?.titleGenerated,
+            title: existing?.title || getFallbackConversationTitle(pathFromStoredTree(tree)),
+            titleGenerated: !!existing?.titleGenerated,
             personaId: personaId ?? existing?.personaId,
             tree,
             createdAt: existing?.createdAt || now,
@@ -133,13 +170,28 @@ export const useConversations = () => {
             conversations.value.unshift(data)
         }
 
-        conversations.value.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+        sortByLastUse()
 
-        await putConversation(data)
-        return data
+        let hasMore = false
+        await updateConversation(data.id, (stored) => {
+            const merged = mergeTrees(tree, stored?.tree, heldIds)
+            hasMore = merged.changed
+            return { ...data, tree: merged.tree }
+        })
+
+        if (!underway) tellOtherTabs(data.id)
+        keepStorage()
+        return hasMore
     }
 
-    const renameConversation = async (id, newTitle, { generated = false, touch = false } = {}) => {
+    // Only what changes is written over the stored conversation: the copy in this tab can
+    // lack messages from another one.
+    const changeStored = async (id, changes) => {
+        await updateConversation(id, (stored) => stored && { ...stored, ...changes })
+        tellOtherTabs(id)
+    }
+
+    const renameConversation = async (id, newTitle, { generated = false } = {}) => {
         const conv = conversations.value.find((c) => c.id === id)
         if (!conv) return
 
@@ -148,13 +200,7 @@ export const useConversations = () => {
 
         conv.title = cleaned
         conv.titleGenerated = !!generated
-
-        if (touch) {
-            conv.updatedAt = Date.now()
-            conversations.value.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-        }
-
-        await putConversation(conv)
+        await changeStored(id, { title: conv.title, titleGenerated: conv.titleGenerated })
     }
 
     // The choice of a persona alone, which does not make a chat more recent.
@@ -163,7 +209,7 @@ export const useConversations = () => {
         if (!conv) return
 
         conv.personaId = personaId
-        await putConversation(conv)
+        await changeStored(id, { personaId })
     }
 
     const removeConversation = async (id) => {
@@ -182,6 +228,8 @@ export const useConversations = () => {
         if (currentConversationId.value === id) {
             currentConversationId.value = null
         }
+
+        tellOtherTabs(id)
     }
 
     const startNewConversation = () => {
@@ -287,6 +335,7 @@ export const useConversations = () => {
         currentConversation,
         loadError,
         loadConversations,
+        refreshConversation,
         saveConversation,
         renameConversation,
         setConversationPersona,

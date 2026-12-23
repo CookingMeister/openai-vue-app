@@ -40,7 +40,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 
 ### Chat
 
-- Streaming responses rendered incrementally as markdown, with syntax-highlighted code blocks (Prism grammars fetched on demand) and a copy button per block
+- Streaming responses rendered incrementally as markdown, with syntax-highlighted code blocks (Prism grammars fetched on demand) and a copy button per block. Scroll up to read while the rest arrives; the arrow above the message box goes back to the end
 - Model registry (GPT-5.1 through GPT-6.3 Astra) with per-model reasoning effort remembered across sessions
 - Web search when you switch it on: OpenAI's own for OpenAI models, [Exa](https://exa.ai) for local models. Answers list the pages they cite as links
 - Per-response stats: token counts, cached and reasoning tokens, time to first text, elapsed time, tokens/sec. Replies from Ollama and Strata add prompt reading and generation time as measured by the server, and Ollama's the model load; prompt speed appears when the server reports how much of the prompt came from its cache
@@ -88,6 +88,8 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 - Saved to IndexedDB as a message tree and listed in the sidebar; titles are generated automatically from the first exchange on the selected path
 - Export a chat as a Markdown file from its menu in the sidebar or the button at the top right: the branch on screen, with the model and the sources of each answer. Pictures are named, not included
 - Rename, delete, and switch between them without a round trip
+- A question is saved when it is sent, and its answer every few seconds while it is written, so closing the page loses little. An answer that was cut short that way says so and can be regenerated
+- The same chat can be open in several tabs. Each shows what the others add once an answer is finished, and questions asked at the same time become versions beside each other
 - A failed turn is saved with its error and whatever text arrived. The error is shown and copied, but never sent to the model
 
 ## Requirements
@@ -313,7 +315,7 @@ RAG defaults (chunk size, overlap, top-k, similarity floor, token budget) are in
 
 Conversations, attached files, generated images and document embeddings all live in your browser's IndexedDB (`PLBChatDB` and `embeddingsDB`), and personas in its `localStorage`. There is no database on the server and no user accounts. The server holds the API keys, forwards requests, and stores nothing.
 
-Chat history, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Image requests go to OpenAI. With Web Search on, a local model's search terms and the addresses of the pages it opens go to Exa; the model writes those terms from your messages. Embedding happens on the machine running the server, but the passages that match a question, and the names of the files searched, go to the provider answering it. Clearing site data deletes the local history irreversibly.
+Chat history, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Image requests go to OpenAI. With Web Search on, a local model's search terms and the addresses of the pages it opens go to Exa; the model writes those terms from your messages. Embedding happens on the machine running the server, but the passages that match a question, and the names of the files searched, go to the provider answering it. Clearing site data deletes the local history irreversibly. The app asks the browser not to clear it by itself when disk space runs low, which the browser can refuse, and which is not possible over plain HTTP from another machine.
 
 ## Notes and limits
 

@@ -114,6 +114,48 @@ export const linearToTree = (messages = []) => {
 export const conversationTree = (conv) =>
     conv?.tree?.nodes ? conv.tree : linearToTree(conv?.messages || [])
 
+// Two tabs can have the same conversation open. Adds to the tree one of them is about
+// to save what the other has stored meanwhile, so that neither overwrites the other:
+// both exchanges then hang off the message they follow, as versions beside each other.
+//
+// `heldIds` are the nodes this tab has had. One of those that is no longer in its tree
+// was deleted here, and stays deleted with everything below it. Any other one is new.
+export const mergeTrees = (own, stored, heldIds) => {
+    // A flat list has no ids to compare, and no other tab has saved it as a tree yet.
+    if (!stored?.nodes) return { tree: own, changed: false }
+
+    const nodes = own.nodes.map((node) => ({ ...node, children: [...node.children] }))
+    const byId = indexById(nodes)
+    let changed = false
+
+    for (const node of stored.nodes) {
+        const known = byId.get(String(node.id))
+
+        if (known) {
+            // Read here while the other tab was still answering, and finished since.
+            if (known.interrupted && !node.interrupted) {
+                const { parentId, children, activeChild } = known
+                delete known.interrupted
+                delete known.errorText
+                Object.assign(known, node, { parentId, children, activeChild })
+                changed = true
+            }
+            continue
+        }
+
+        const parent = byId.get(String(node.parentId))
+        if (heldIds.has(String(node.id)) || (node.parentId != null && !parent)) continue
+
+        const added = { ...node, children: [] }
+        nodes.push(added)
+        byId.set(String(node.id), added)
+        parent?.children.push(node.id)
+        changed = true
+    }
+
+    return { tree: { ...own, nodes }, changed }
+}
+
 // The selected path of a stored conversation, as a flat message list. Title
 // generation and the sidebar's fallback title both read a conversation this
 // way without caring that it branches.
