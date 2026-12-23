@@ -75,6 +75,22 @@ def test_image_is_saved_with_its_chat(open_chat):
     assert chat.saved('images')[0]['conversationId'] == chat.saved()[0]['id']
 
 
+def test_image_request_survives_closing_the_page(open_chat):
+    chat = open_chat()
+    chat.page.route(GENERATE, lambda route: None)
+    ask_for_image(chat)
+    chat.page.wait_for_timeout(300)
+    chat.page.unroute(GENERATE)
+    chat.page.route(GENERATE, lambda route: route.fulfill(json={'b64_json': PICTURE}))
+    chat.load()
+    chat.open_saved()
+    assert chat.page.locator('.user-message').inner_text() == 'a red cat'
+    assert 'not finished' in chat.answers()[0] and 'Generating' not in chat.answers()[0]
+
+    chat.page.locator('.bot-message .bi-arrow-clockwise').click()
+    chat.page.wait_for_selector('.chat-image')
+
+
 def test_image_is_kept_when_another_chat_is_opened_meanwhile(open_chat):
     chat = open_chat()
     fake_openai(chat)

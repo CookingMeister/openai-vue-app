@@ -276,7 +276,8 @@
 
         <main class="flex-fill">
             <div class="chat-wrapper flex-fill">
-                <div ref="chatContainer" id="chatContainer" class="chat-container flex-fill p-3">
+                <div ref="chatContainer" id="chatContainer" class="chat-container flex-fill p-3"
+                    @scroll.passive="onChatScroll">
                     <div v-for="(msg, idx) in messages" :key="msg.id"
                         :class="['d-flex', 'align-items-start', 'gap-3', 'mb-4', 'message-fade-in', msg.role === 'user' ? 'flex-row-reverse' : '']">
                         <div :class="['chat-avatar', 'flex-shrink-0', msg.role === 'user' ? 'bg-secondary' : '']">
@@ -519,6 +520,11 @@
                         </div>
                     </div>
                 </div>
+                <button v-if="!isFollowing" type="button" class="btn jump-btn"
+                    aria-label="Jump to the latest message" v-bs-tooltip="'Jump to the latest message'"
+                    @click="scrollToBottom">
+                    <i class="bi bi-arrow-down" aria-hidden="true"></i>
+                </button>
             </div>
         </main>
 
@@ -890,7 +896,7 @@ import {
     usedSources,
     WEB_SEARCH_OVERHEAD,
 } from '@/composables/useWebSearch.js'
-import { useConversations } from '@/composables/useConversations.js'
+import { useConversations, watchOtherTabs } from '@/composables/useConversations.js'
 import { DEFAULT_PERSONA_ID, usePersonas } from '@/composables/usePersonas.js'
 import { useMessageTree } from '@/composables/useMessageTree.js'
 import { deleteChatFile, deleteImagesForMessages, getChatFile, putChatFile } from '@/utils/db.js'
@@ -922,6 +928,8 @@ const input = ref('')
 // the model only ever sees the arm the user is actually looking at.
 const {
     path: selectedPath,
+    headId,
+    getHeldIds,
     appendNode,
     getNode,
     findAncestor,
@@ -989,6 +997,7 @@ const {
     currentConversationId,
     currentConversation,
     loadConversations,
+    refreshConversation,
     saveConversation,
     renameConversation,
     setConversationPersona,
@@ -1377,22 +1386,26 @@ const contextLevel = computed(() => {
 })
 
 // --- Utilities ---
+
+// Made once: every message shows its time, and all of them are drawn again for each
+// piece of an answer. Making a formatter takes far longer than using one.
+const timeFormat = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit', hour12: true })
+const dayFormat = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true })
+const fullFormat = new Intl.DateTimeFormat([], { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' })
+
 function timestamp(ts) {
     const date = new Date(ts)
-    const now = new Date()
-    const isToday = date.toDateString() === now.toDateString()
-    return isToday
-        ? date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true })
-        : date.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true })
+    const isToday = date.toDateString() === new Date().toDateString()
+    return (isToday ? timeFormat : dayFormat).format(date)
 }
 function longTimestamp(ts) {
-    const date = new Date(ts)
-    return date.toLocaleString()
+    return fullFormat.format(new Date(ts))
 }
 function addWelcomeMessage(
     resetMsg = "Hello! I'm your AI assistant. Start chatting to get help with any questions you have."
 ) {
     resetTree()
+    isFollowing.value = true
     welcomeMessage.value = {
         id: WELCOME_ID,
         content: resetMsg,
@@ -1406,10 +1419,13 @@ function addWelcomeMessage(
 }
 
 // --- Lifecycle ---
+let stopWatchingTabs = null
+
 onMounted(async () => {
     addWelcomeMessage()
     autoResize()
     document.addEventListener('shown.bs.dropdown', onModelMenuShown)
+    stopWatchingTabs = watchOtherTabs(catchUp)
 
     try {
         await initRag()
@@ -1485,6 +1501,7 @@ watch(showContextDetail, (open) => {
 })
 
 onBeforeUnmount(() => {
+    stopWatchingTabs?.()
     document.removeEventListener('shown.bs.dropdown', onModelMenuShown)
     document.removeEventListener('click', onDocumentClickForPopover, true)
     document.removeEventListener('click', onDocumentClickForStats, true)
@@ -1507,15 +1524,44 @@ function onInputKeydown(e) {
         if (!busy.value && input.value.trim().length >= 2) send()
     }
 }
+
+// Whether the chat stays at its end while it grows. Scrolling up stops that, so that
+// an answer can be read while the rest of it arrives.
+const isFollowing = ref(true)
+const NEAR_END_PX = 40
+let lastScrollTop = 0
+
+function onChatScroll() {
+    const { scrollTop, scrollHeight, clientHeight } = chatContainer.value
+    const distance = scrollHeight - clientHeight - scrollTop
+
+    // At the end first: a chat that gets shorter moves up as well. Any move up counts,
+    // however small, or a slow one would be pulled back each time.
+    if (distance <= 2) isFollowing.value = true
+    else if (scrollTop < lastScrollTop) isFollowing.value = false
+    else if (distance < NEAR_END_PX) isFollowing.value = true
+
+    lastScrollTop = scrollTop
+}
+
+function stayAtEnd() {
+    const el = chatContainer.value
+    if (!el || !isFollowing.value) return
+
+    el.scrollTop = el.scrollHeight
+    lastScrollTop = el.scrollTop
+}
+
+// After the chat has grown by itself.
+function keepUp() {
+    nextTick(stayAtEnd)
+    setTimeout(stayAtEnd, 100)
+}
+
+// After something the user did that belongs at the end, wherever they were.
 function scrollToBottom() {
-    nextTick(() => {
-        const el = chatContainer.value
-        if (el) el.scrollTop = el.scrollHeight
-    })
-    setTimeout(() => {
-        const el = chatContainer.value
-        if (el) el.scrollTop = el.scrollHeight
-    }, 100)
+    isFollowing.value = true
+    keepUp()
 }
 
 // ----------- Image generation -----------
@@ -1604,6 +1650,7 @@ const appendImagePlaceholder = ({ label, prompt, op, instruction, sourceId, pare
             role: 'bot',
             timestamp: Date.now(),
             isImage: true,
+            pending: true,
             imageUrl: null,
             imagePrompt: prompt,
             imageOp: op,
@@ -1621,6 +1668,7 @@ const settleImageMessage = async (botMsg, { blob, stats }, prompt) => {
 
     // Rendered from the bytes we already hold, so the image appears whether or
     // not it can be persisted.
+    botMsg.pending = false
     botMsg.content = ''
     botMsg.html = ''
     botMsg.imageUrl = createImageUrl(imageId, blob)
@@ -1631,18 +1679,19 @@ const settleImageMessage = async (botMsg, { blob, stats }, prompt) => {
     status.value = 'Image generated'
     connectionStatus.value = 'connected'
 
-    // The conversation first: a new chat only gets its id when it is saved, and
-    // an image stored without one is never cleaned up with its chat.
-    await persistCurrentConversation()
-
+    // Ahead of the conversation, as other tabs look for the image once that is saved.
+    // It is cleaned up with its chat, which got its id when the request was sent.
     try {
         await persistImage({ id: imageId, messageId: botMsg.id, blob, prompt })
     } catch (err) {
         console.warn('Failed to persist image:', err)
     }
+
+    await persistCurrentConversation()
 }
 
 const failImageMessage = async (botMsg, error) => {
+    botMsg.pending = false
     botMsg.content = ''
     reportFailure(botMsg, error)
     await persistCurrentConversation()
@@ -1653,6 +1702,7 @@ async function runImageGeneration(botMsg, prompt) {
     isSending.value = true
     connectionStatus.value = 'connecting'
     status.value = 'Requesting image...'
+    persistCurrentConversation({ underway: true })
 
     try {
         const image = await generateImage(prompt)
@@ -1717,6 +1767,7 @@ async function runImageEdit(botMsg, instruction, prompt, source) {
     isSending.value = true
     connectionStatus.value = 'connecting'
     status.value = 'Editing image...'
+    persistCurrentConversation({ underway: true })
 
     try {
         const sourceBlob = source?.blob || (source?.id ? await getImageBlob(source.id) : null)
@@ -1878,14 +1929,22 @@ const budgetOptions = () => ({
 // The whole tree is written, not just the branch on screen -- an arm the user
 // has navigated away from has to still be there next session -- along with the
 // head pointer that says which branch to reopen on.
-const persistCurrentConversation = async () => {
+//
+// `underway` is for a turn that is not finished: the prompt and what there is of the
+// answer are safe if the page is closed.
+const persistCurrentConversation = async ({ underway = false } = {}) => {
     const tree = serializeTree()
 
     // Nothing was ever saved and nothing is left: do not create an empty chat.
     if (!currentConversationId.value && !tree.nodes.length) return
 
     try {
-        await saveConversation(tree, { personaId: activePersona.value.id })
+        const hasMore = await saveConversation(tree, {
+            personaId: activePersona.value.id,
+            heldIds: getHeldIds(),
+            underway,
+        })
+        if (hasMore) await catchUp(currentConversationId.value)
     } catch (err) {
         console.warn('Failed to save conversation:', err)
     }
@@ -1930,6 +1989,9 @@ const PROVIDER_STAGES = {
     streaming: (server) => `Receiving answer from ${server}`,
 }
 
+// How often an answer is saved while it is written.
+const SAVE_INTERVAL_MS = 3000
+
 // Runs one assistant turn against an existing placeholder bubble. Shared by
 // the normal send path, retry, and edit-and-resend, all of which differ only in
 // how the history ahead of the turn was assembled.
@@ -1938,6 +2000,8 @@ const PROVIDER_STAGES = {
 async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefined }) {
     isSending.value = true
     connectionStatus.value = 'connecting'
+    persistCurrentConversation({ underway: true })
+    let lastSave = Date.now()
 
     const selection = {
         provider: provider.value,
@@ -2146,7 +2210,12 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
                 // incrementally. Assigning html here would re-parse the whole
                 // answer on every delta.
                 botMsg.content = text
-                nextTick(scrollToBottom)
+                keepUp()
+
+                if (Date.now() - lastSave >= SAVE_INTERVAL_MS) {
+                    lastSave = Date.now()
+                    persistCurrentConversation({ underway: true })
+                }
             },
         })
 
@@ -2216,7 +2285,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         isSending.value = false
         await nextTick()
         autoResize()
-        scrollToBottom()
+        keepUp()
     }
 }
 
@@ -2740,15 +2809,29 @@ async function onOpenConversation(id) {
     openStatsFor.value = null
     cancelEditPrompt()
 
+    if (!(await showStoredMessages(conv))) return
+
+    sidebarOpen.value = false
+    status.value = 'Conversation loaded'
+    await nextTick()
+    scrollToBottom()
+}
+
+// Resolves with false if another chat was opened before it was done.
+async function showStoredMessages(conv, openAt) {
     // Every node is hydrated, not just the ones on the selected path: the
     // branch arrows have to be able to walk onto an arm that is off screen.
-    const restored = hydrateTree(conv, (stored) => ({
-        role: stored.role === 'assistant' ? 'bot' : 'user',
-        content: stored.content || '',
-        html: stored.role === 'assistant' ? renderAnswerHtml(stored.content, stored.errorText) : '',
-        timestamp: stored.timestamp || Date.now(),
-        stats: stored.stats || null,
-    }))
+    const restored = hydrateTree(
+        conv,
+        (stored) => ({
+            role: stored.role === 'assistant' ? 'bot' : 'user',
+            content: stored.content || '',
+            html: stored.role === 'assistant' ? renderAnswerHtml(stored.content, stored.errorText) : '',
+            timestamp: stored.timestamp || Date.now(),
+            stats: stored.stats || null,
+        }),
+        openAt,
+    )
 
     for (const msg of restored) {
         if (!msg.image) continue
@@ -2767,7 +2850,7 @@ async function onOpenConversation(id) {
         const url = await getImageObjectUrl(msg.image.id)
 
         // Another chat was opened while this one was still loading.
-        if (currentConversationId.value !== id) return
+        if (currentConversationId.value !== conv.id) return false
 
         if (!url) {
             msg.html ||= MISSING_IMAGE_HTML
@@ -2780,11 +2863,42 @@ async function onOpenConversation(id) {
         msg.imageInfo = { id: msg.image.id, prompt: msg.imagePrompt }
     }
 
-    sidebarOpen.value = false
-    status.value = 'Conversation loaded'
-    await nextTick()
-    scrollToBottom()
+    return true
 }
+
+// --- Other tabs ---
+
+// Set when the open chat changed in another tab during a turn, which must not lose the
+// messages it is writing to.
+let isBehind = false
+
+// Shows what another tab has stored: in the sidebar, and in the transcript if that chat
+// is open here too. This tab stays on its own branch.
+async function catchUp(id) {
+    try {
+        const conv = await refreshConversation(id)
+        if (id !== currentConversationId.value) return
+
+        isBehind = busy.value
+        if (isBehind) return
+
+        if (!conv) {
+            currentConversationId.value = null
+            showEmptyChat()
+            showToast('This chat was deleted in another tab.', { type: 'info' })
+            return
+        }
+
+        await showStoredMessages(conv, headId.value)
+        if (!getNode(editingMessageId.value)) cancelEditPrompt()
+    } catch (err) {
+        console.warn('Failed to read what another tab has saved:', err)
+    }
+}
+
+watch(busy, (isBusy) => {
+    if (!isBusy && isBehind) catchUp(currentConversationId.value)
+})
 
 function onNewChat() {
     if (refuseWhileBusy()) return
@@ -2961,10 +3075,7 @@ function enhanceCodeBlocks(el, growing = []) {
 
 watch(
     () => messages.value.length,
-    async () => {
-        await nextTick()
-        scrollToBottom()
-    }
+    keepUp,
 )
 </script>
 
@@ -2992,6 +3103,35 @@ main.flex-fill,
     min-height: 0;
     display: flex;
     flex-direction: column;
+}
+
+/* Over the end of the chat, just above the message box. */
+main .chat-wrapper {
+    position: relative;
+}
+
+.jump-btn {
+    position: absolute;
+    bottom: 12px;
+    left: 50%;
+    z-index: 30;
+    width: var(--control-size);
+    height: var(--control-size);
+    margin-left: calc(var(--control-size) / -2);
+    padding: 0;
+    border: 1px solid var(--border-color);
+    border-radius: 50%;
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+.jump-btn:hover,
+.jump-btn:focus-visible,
+.jump-btn:active {
+    border-color: var(--bg-bot) !important;
+    background: var(--bg-secondary) !important;
+    color: var(--text-primary) !important;
 }
 
 /*************************************************************
