@@ -91,6 +91,26 @@ def test_image_request_survives_closing_the_page(open_chat):
     chat.page.wait_for_selector('.chat-image')
 
 
+def test_image_request_can_be_stopped(open_chat):
+    chat = open_chat()
+    chat.page.route(GENERATE, lambda route: None)
+    with chat.page.expect_event('requestfailed'):
+        ask_for_image(chat)
+        chat.page.get_by_role('button', name='Stop').click()
+    chat.page.locator('.message-error', has_text='Stopped').wait_for()
+    assert chat.page.locator('.toast').count() == 0, 'stopping is not an error'
+    assert chat.page.locator('#statusText').inner_text() == 'Stopped'
+
+    chat.load()
+    chat.open_saved()
+    assert 'Stopped' in chat.answers()[0]
+    chat.page.unroute(GENERATE)
+    chat.page.route(GENERATE, lambda route: route.fulfill(json={'b64_json': PICTURE}))
+    chat.page.get_by_role('button', name='Regenerate').click()
+    chat.page.wait_for_selector('.chat-image')
+    assert chat.page.locator('#sendBtn').inner_text() == 'Send'
+
+
 def test_image_is_kept_when_another_chat_is_opened_meanwhile(open_chat):
     chat = open_chat()
     fake_openai(chat)

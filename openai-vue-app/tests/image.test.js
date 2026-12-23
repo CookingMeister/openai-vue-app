@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 
 import axios from '../../server/node_modules/axios/index.js'
+import imageController from '../../server/controllers/imageController.js'
 import images from '../../server/services/imageService.js'
 import { createImageStats, statsRows } from '../src/utils/responseStats.js'
 import { IMAGE_QUALITIES, IMAGE_SIZES } from '../src/composables/useImageSettings.js'
@@ -69,6 +71,37 @@ test('the stats show what OpenAI used and counted, and leave out what it did not
         'Time to complete': '3.0s',
     })
     assert.deepEqual(Object.keys(rows({ model: 'gpt-image-x' })), ['Model', 'Time to complete'])
+})
+
+test('OpenAI is told to stop when the user does', async (t) => {
+    const settings = { size: 'auto', quality: 'low' }
+    const requests = [
+        [imageController.generateImage, { body: { prompt: 'a boat', ...settings } }],
+        [imageController.editImage, { body: { prompt: 'make it red', ...settings }, file: { buffer: Buffer.from('pixels') } }],
+    ]
+    const errors = t.mock.method(console, 'error', () => {})
+
+    for (const [handle, req] of requests) {
+        let config
+        t.mock.method(axios, 'post', (url, body, options) => {
+            config = options
+            return new Promise((resolve, reject) => {
+                options.signal.addEventListener('abort', () => reject(new Error('canceled')))
+            })
+        })
+        const res = Object.assign(new EventEmitter(), {
+            status: () => assert.fail('answered a request that is gone'),
+            json: () => assert.fail('answered a request that is gone'),
+        })
+
+        const done = handle(req, res)
+        assert.equal(config.signal.aborted, false)
+        res.emit('close')
+        await done
+        assert.equal(config.signal.aborted, true)
+    }
+
+    assert.equal(errors.mock.callCount(), 0)
 })
 
 test('the reason OpenAI gives for a failure reaches the user', async (t) => {

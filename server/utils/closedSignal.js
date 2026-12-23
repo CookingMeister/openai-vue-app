@@ -1,5 +1,5 @@
 // Aborts when the browser drops the request, such as when the user presses Stop,
-// so that Ollama does not keep working on something nobody is waiting for.
+// so that nothing keeps working on an answer or an image nobody is waiting for.
 // Closing after a finished answer aborts too, which by then has no effect.
 export const closedSignal = (res) => {
     const controller = new AbortController()

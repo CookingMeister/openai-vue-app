@@ -18,6 +18,18 @@ def test_answer_is_shown_titled_and_saved(open_chat):
     assert chat.answers() == ['Partial answer complete.']
 
 
+def test_question_of_one_character_can_be_sent(open_chat):
+    chat = open_chat('ok:1')
+    send = chat.page.locator('#sendBtn')
+    chat.page.fill('#promptInput', '  ')
+    assert send.is_disabled()
+    chat.page.fill('#promptInput', '2')
+    send.click()
+    chat.wait()
+    chat.ask_and_wait('y')
+    assert [m['content'] for m in last_chat()['messages'] if m['role'] == 'user'] == ['2', 'y']
+
+
 def test_error_mid_answer_keeps_the_text_after_a_reload(open_chat):
     chat = open_chat('midfail:1')
     chat.ask_and_wait('hello there')

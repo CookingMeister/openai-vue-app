@@ -105,8 +105,9 @@ class Chat:
 
     def open_saved(self):
         """Opens the most recent chat from the sidebar."""
-        self.page.locator('.sidebar-toggle-btn').click()
-        self.page.wait_for_timeout(350)
+        if not self.page.locator('.sidebar-list').is_visible():
+            self.page.locator('.sidebar-toggle-btn').click()
+            self.page.wait_for_timeout(350)
         self.page.locator('.conversation-main').first.click()
         self.page.wait_for_timeout(400)
 

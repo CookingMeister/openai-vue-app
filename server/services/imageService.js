@@ -57,7 +57,7 @@ const readImage = ({ status, data }, prompt) => {
     }
 }
 
-const generateImage = async (prompt, { size, quality } = {}) => {
+const generateImage = async (prompt, { size, quality, signal } = {}) => {
     const response = await axios.post(
         GENERATION_URL,
         {
@@ -70,6 +70,7 @@ const generateImage = async (prompt, { size, quality } = {}) => {
         },
         {
             headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+            signal,
             validateStatus: () => true,
         },
     )
@@ -78,7 +79,7 @@ const generateImage = async (prompt, { size, quality } = {}) => {
 }
 
 // Reworks the whole frame, which is what the "iterate on this image" flow wants.
-const editImage = async (image, prompt, { size, quality } = {}) => {
+const editImage = async (image, prompt, { size, quality, signal } = {}) => {
     const formData = new FormData()
 
     formData.append('model', IMAGE_MODEL)
@@ -94,6 +95,7 @@ const editImage = async (image, prompt, { size, quality } = {}) => {
 
     const response = await axios.post(EDIT_URL, formData, {
         headers: { ...authHeaders(), ...formData.getHeaders() },
+        signal,
         validateStatus: () => true,
         // A 1024x1024 png round trip is comfortably over the default limits.
         maxBodyLength: Infinity,
