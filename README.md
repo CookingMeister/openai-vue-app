@@ -210,6 +210,8 @@ Documents and the questions asked about them are embedded by the provider chosen
 | Ollama · Remote | the same | The text of the files and your questions go to the server at `OLLAMA_REMOTE_URL` |
 | OpenAI | `text-embedding-3-small` | The text of the files and your questions go to OpenAI, which bills you for it, even when a local model answers |
 
+Choose **Ollama · Remote** only if that server can keep two models loaded. If it is limited to one (`OLLAMA_MAX_LOADED_MODELS=1`), every question that searches documents unloads the chat model to embed the question, then loads it again to answer. The embedding model counts even though it runs on the CPU, and a long `keep_alive` does not protect the chat model. With such a server, let **Ollama · Local** or OpenAI make the embeddings: the chat model then stays loaded.
+
 If the chosen provider cannot be reached, questions are answered without the documents. No other one is tried in its place.
 
 For Ollama, pull the model once; it is about 300 MB:
