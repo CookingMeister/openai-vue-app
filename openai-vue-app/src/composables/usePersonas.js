@@ -102,7 +102,30 @@ export const usePersonas = () => {
         return write(PERSONAS_STORAGE_KEY, list)
     }
 
-    return { personas, builtInPersonas, activePersona, choosePersona, showPersona, savePersonas }
+    // Keeps the ones that are here as they are. Returns how many were added.
+    const addPersonas = (list) => {
+        const known = new Set(personas.value.map((p) => p.id))
+        const limits = registry.personaLimits
+        const added = list
+            .filter((p) => isPersona(p) && !known.has(p.id))
+            .map((p) => (limits ? cleanPersona(p, limits) : p))
+
+        if (added.length && !savePersonas([...saved.value, ...added])) {
+            throw new Error('This browser could not store the personas.')
+        }
+        return added.length
+    }
+
+    return {
+        personas,
+        ownPersonas: saved,
+        builtInPersonas,
+        activePersona,
+        choosePersona,
+        showPersona,
+        savePersonas,
+        addPersonas,
+    }
 }
 
 export default usePersonas

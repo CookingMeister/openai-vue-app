@@ -4,6 +4,9 @@
 // every provider and leaves out what a camera writes into a file, such as the place. It
 // also turns formats that a local server may not know into PNG or JPEG.
 
+// Not through "@", which Node does not know when it runs the tests.
+import { blobToBase64 } from './image.js'
+
 export const MAX_IMAGES = 6
 
 // Strata accepts requests of 8 MB as it comes. This many of these fit, with the third
@@ -81,15 +84,7 @@ export const estimateImageTokens = (images = []) =>
         0,
     )
 
-const toDataUrl = async (blob) => {
-    const bytes = new Uint8Array(await blob.arrayBuffer())
-    let binary = ''
-    // In pieces, as a call takes only so many arguments.
-    for (let i = 0; i < bytes.length; i += 0x8000) {
-        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-    }
-    return `data:${blob.type};base64,${btoa(binary)}`
-}
+const toDataUrl = async (blob) => `data:${blob.type};base64,${await blobToBase64(blob)}`
 
 // The messages to send, with the images themselves in place of what is known about them.
 // The newest go first, as long as there is room. The server tells the model how many are

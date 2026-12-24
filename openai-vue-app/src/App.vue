@@ -64,6 +64,11 @@
 
             <div class="sidebar-bottom">
                 <button class="btn btn-outline-secondary sidebar-settings-btn" type="button"
+                    aria-label="Backup and restore" v-bs-tooltip="'Backup and restore'"
+                    :disabled="busy" @click="showBackup = true">
+                    <i class="bi bi-archive" aria-hidden="true"></i>
+                </button>
+                <button class="btn btn-outline-secondary sidebar-settings-btn" type="button"
                     aria-label="Connections" v-bs-tooltip="'Connections'"
                     :disabled="!modelsLoaded || discovering || busy" @click="showConnections = true">
                     <i class="bi bi-plug" aria-hidden="true"></i>
@@ -767,6 +772,8 @@
 
         <ConnectionSettings v-if="showConnections" @close="showConnections = false" />
 
+        <BackupSettings v-if="showBackup" @close="showBackup = false" @restored="onRestored" />
+
         <PersonaSettings v-if="showPersonas" @close="showPersonas = false" @use="onChoosePersona" />
 
         <BaseModal v-if="showImageSettings" id="imageSettingsModal" title="Image Settings" title-tag="h6"
@@ -941,6 +948,7 @@ import BaseModal from '@/components/BaseModal.vue'
 import ProviderIcon from '@/components/ProviderIcon.vue'
 import ConnectionSettings from '@/components/ConnectionSettings.vue'
 import PersonaSettings from '@/components/PersonaSettings.vue'
+import BackupSettings from '@/components/BackupSettings.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import SurfacePopover from '@/components/SurfacePopover.vue'
 import StreamingBorder from '@/components/StreamingBorder.vue'
@@ -2908,6 +2916,7 @@ async function onChoosePersona(id) {
 
 // --- Settings dialogs ---
 
+const showBackup = ref(false)
 const showConnections = ref(false)
 const showImageSettings = ref(false)
 const imageDraft = reactive({ ...imageSettings })
@@ -3068,6 +3077,11 @@ async function catchUp(id) {
     } catch (err) {
         console.warn('Failed to read what another tab has saved:', err)
     }
+}
+
+// A backup can add messages to the open chat, like another tab.
+function onRestored() {
+    if (currentConversation.value) catchUp(currentConversationId.value)
 }
 
 watch(busy, (isBusy) => {
