@@ -355,6 +355,61 @@ def test_index_from_an_older_version_is_reindexed_on_request(open_chat):
     assert reindex.count() == 0
 
 
+def choose_embedder(chat, name):
+    """Returns what the dialog says about it."""
+    chat.page.locator('[aria-label="RAG Settings"]').click()
+    provider = chat.page.get_by_label('Embedding Provider')
+    provider.select_option(label=name)
+    text = chat.page.locator('#ragSettingsModal').inner_text()
+    similarity = chat.page.locator('#ragMinSim').input_value()
+    chat.page.get_by_role('button', name='Apply').click()
+    chat.page.wait_for_timeout(300)
+    return text, similarity
+
+
+def test_embedding_provider_is_chosen_apart_from_the_chat_model(open_chat):
+    chat = open_chat('ok:1')
+    asked = []
+    chat.page.on(
+        'request',
+        lambda r: asked.append(r.post_data_json) if r.url.endswith('/api/embeddings') else None,
+    )
+    fake_embeddings(chat)
+    add_document(chat)
+    assert {request['provider'] for request in asked} == {'local'}
+    status = chat.page.locator('#docStatus')
+    reindex = chat.page.get_by_role('button', name=re.compile('Re-index'))
+
+    # The same model on another machine: nothing to index again.
+    text, similarity = choose_embedder(chat, 'Ollama · Remote')
+    assert 'go to your remote Ollama' in text and 're-indexed' not in text
+    assert similarity == '0.6'
+    assert '1/1 embedded' in status.inner_text()
+
+    text, similarity = choose_embedder(chat, 'OpenAI')
+    assert 'go to OpenAI, which bills you' in text and 're-indexed' in text
+    assert similarity == '0.33'
+    chat.page.locator('.toast', has_text='1 file has to be re-indexed').wait_for()
+    assert '0/1 embedded' in status.inner_text()
+
+    # Nothing goes to OpenAI until it is asked for.
+    asked.clear()
+    chat.ask_and_wait('what is the rate')
+    assert asked == []
+    reindex.click()
+    chat.page.get_by_text('1/1 embedded').wait_for()
+    chat.ask_and_wait('what is the alpha rate')
+    assert {request['provider'] for request in asked} == {'openai'}
+    assert [request['kind'] for request in asked][-1] == 'query'
+    assert 'Alpha rate' in str(last_chat()['messages'][-1])
+
+    # Kept, whichever model answers.
+    chat.load()
+    assert '1/1 embedded' in status.inner_text()
+    chat.page.locator('[aria-label="RAG Settings"]').click()
+    assert chat.page.get_by_label('Embedding Provider').input_value() == 'openai'
+
+
 def test_short_file_is_sent_whole(open_chat):
     chat = open_chat('ok:1')
     attach_file(chat, 'The harbour is closed.')

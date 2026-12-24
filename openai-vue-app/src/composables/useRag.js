@@ -8,19 +8,15 @@ import {
     deleteEmbeddingsForSource,
     clearAllEmbeddings,
 } from '@/utils/embeddingsDb.js'
+import { canEmbed, DEFAULT_EMBEDDER, getEmbedder } from '@/utils/embedders.js'
 import { chunkTextByTokens, sliceByTokenEstimate, estimateTokens, cosineSim } from '@/composables/useTokens.js'
 
-// Retrieval-augmented generation. The server has Ollama on the same machine embed
-// the text, and the index itself stays in the browser: the documents are the
-// user's, and only passages that match a question go to the chat model.
+// Retrieval-augmented generation. The provider the user chose embeds the text, and
+// the index itself stays in the browser: the documents are the user's, and only
+// passages that match a question go to the chat model.
 
 const RAG_SETTINGS_KEY = 'chatApp.ragSettings'
 const ENABLED_SOURCES_KEY = 'chatApp.enabledRagSources'
-
-// Must match the server's embeddingService.js. Vectors from another model are
-// useless next to these, so each chunk records what made it, and files indexed
-// by anything else are left out of searches until they are indexed again.
-const EMBEDDING_MODEL = 'embeddinggemma-2:270m'
 
 // Saved overrides win over these presets, which means editing a preset does
 // nothing for anyone who has ever opened the RAG settings modal --
@@ -33,14 +29,11 @@ export const DEFAULT_RAG_SETTINGS = {
     budgetTokens: 8000,
     minSnippetTokens: 250,
     topK: 6,
-    minSim: 0.6, // specific to the embedding model, see contextInstructions.js
+    embeddingProvider: DEFAULT_EMBEDDER,
+    minSim: getEmbedder(DEFAULT_EMBEDDER).minSim,
     chunkingTokens: 500,
     overlapTokens: 64,
 }
-
-// Small, because the model runs on the CPU: progress moves every few seconds,
-// and a question asked meanwhile does not wait long for its turn.
-const EMBED_BATCH_SIZE = 8
 
 // A tool-round result is paid for on top of the context already sent, so it is
 // capped below the pre-injection budget.
@@ -61,8 +54,9 @@ const clampNum = (v, min, max, fallback) => {
 export const MAX_CHUNK_TOKENS = 6000
 
 export const normalizeRagSettings = (raw = {}) => ({
+    embeddingProvider: canEmbed(raw.embeddingProvider) ? raw.embeddingProvider : DEFAULT_EMBEDDER,
     topK: clampInt(raw.topK, 1, 32, DEFAULT_RAG_SETTINGS.topK),
-    minSim: clampNum(raw.minSim, 0, 1, DEFAULT_RAG_SETTINGS.minSim),
+    minSim: clampNum(raw.minSim, 0, 1, getEmbedder(raw.embeddingProvider).minSim),
     chunkingTokens: clampInt(raw.chunkingTokens, 200, MAX_CHUNK_TOKENS, DEFAULT_RAG_SETTINGS.chunkingTokens),
     budgetTokens: clampInt(raw.budgetTokens, 1000, 20000, DEFAULT_RAG_SETTINGS.budgetTokens),
     overlapTokens: clampInt(raw.overlapTokens, 0, 1024, DEFAULT_RAG_SETTINGS.overlapTokens),
@@ -74,7 +68,8 @@ export const normalizeRagSettings = (raw = {}) => ({
 const settings = reactive({ ...DEFAULT_RAG_SETTINGS })
 const sources = ref([]) // every embedded source name
 const enabledSources = ref([]) // the subset the user has ticked
-const outdatedSources = ref([]) // indexed by another model, so not searchable
+// Indexed by another model than the one in use, so not searchable until indexed again.
+const outdatedSources = ref([])
 const docContext = ref('')
 const docName = ref('')
 const busy = ref(false)
@@ -134,11 +129,11 @@ const readStoredEnabledSources = () => {
 // --- embeddings API ---
 
 // A question and a passage are embedded differently, which is what `kind` says.
-const fetchEmbeddings = async (texts, { kind, title, signal }) => {
+const fetchEmbeddings = async (texts, { provider, kind, title, signal }) => {
     const res = await fetch('/api/embeddings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ input: texts, kind, title }),
+        body: JSON.stringify({ provider, input: texts, kind, title }),
         signal,
     })
 
@@ -149,7 +144,7 @@ const fetchEmbeddings = async (texts, { kind, title, signal }) => {
 
     const { model, embeddings } = await res.json()
 
-    if (model !== EMBEDDING_MODEL) {
+    if (model !== getEmbedder(provider).model) {
         throw new Error('The server uses a different embedding model. Reload the page.')
     }
 
@@ -172,7 +167,7 @@ export const useRag = () => {
     // A source list that no longer matches what is in the store leaves stale
     // names ticked; reconcile rather than trusting localStorage.
     const refreshSources = async () => {
-        const current = new Set(await getSourcesEmbeddedBy(EMBEDDING_MODEL))
+        const current = new Set(await getSourcesEmbeddedBy(getEmbedder(settings.embeddingProvider).model))
 
         sources.value = await getEmbeddedSources()
         outdatedSources.value = sources.value.filter((name) => !current.has(name))
@@ -194,9 +189,16 @@ export const useRag = () => {
         await refreshSources()
     }
 
-    const updateSettings = (partial) => {
-        Object.assign(settings, normalizeRagSettings({ ...settings, ...partial }))
+    // Another embedding model changes which files can be searched.
+    const updateSettings = async (partial) => {
+        const next = normalizeRagSettings({ ...settings, ...partial })
+        if (busy.value && next.embeddingProvider !== settings.embeddingProvider) {
+            throw new Error('Wait until indexing has finished.')
+        }
+
+        Object.assign(settings, next)
         persistSettings()
+        await refreshSources()
     }
 
     const setEnabledSources = (names) => {
@@ -217,15 +219,17 @@ export const useRag = () => {
     // a failure halfway leaves the old index as it was.
     const indexChunks = async (chunks, sourceName) => {
         const stored = []
+        const provider = settings.embeddingProvider
+        const { model, batch: batchSize } = getEmbedder(provider)
 
-        for (let start = 0; start < chunks.length; start += EMBED_BATCH_SIZE) {
-            const batch = chunks.slice(start, start + EMBED_BATCH_SIZE)
+        for (let start = 0; start < chunks.length; start += batchSize) {
+            const batch = chunks.slice(start, start + batchSize)
 
             progress.value = `Embedding ${sourceName}: ${start + 1}-${start + batch.length} of ${chunks.length}...`
 
             const vectors = await fetchEmbeddings(
                 batch.map((c) => c.text),
-                { kind: 'document', title: sourceName },
+                { provider, kind: 'document', title: sourceName },
             )
 
             stored.push(
@@ -238,7 +242,7 @@ export const useRag = () => {
                     tokens: chunk.tokens,
                     metadata: {
                         source: sourceName,
-                        model: EMBEDDING_MODEL,
+                        model,
                         chunkIndex: start + j,
                         totalChunks: chunks.length,
                         createdAt: new Date().toISOString(),
@@ -371,7 +375,11 @@ export const useRag = () => {
             ? Math.max(maxChunksPerSource, Math.floor(topK / requestedSources.length))
             : maxChunksPerSource
 
-        const [queryEmbedding] = await fetchEmbeddings([query], { kind: 'query', signal })
+        const [queryEmbedding] = await fetchEmbeddings([query], {
+            provider: settings.embeddingProvider,
+            kind: 'query',
+            signal,
+        })
 
         // Score into a compact {row, similarity} list. Copying every stored
         // record just to hang a score off it allocates one object per chunk per

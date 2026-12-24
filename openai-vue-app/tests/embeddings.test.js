@@ -2,7 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 
+import axios from '../../server/node_modules/axios/index.js'
+import { getEmbedder as getServerEmbedder } from '../../server/config/embeddings.js'
+import chat from '../../server/services/chatService.js'
 import embeddings from '../../server/services/embeddingService.js'
+import { canEmbed, getEmbedder } from '../src/utils/embedders.js'
 
 const makeRes = () =>
     Object.assign(new EventEmitter(), {
@@ -43,6 +47,107 @@ test('text is embedded by the local Ollama on the CPU, with the prompts the mode
         ['title: a b.txt | text: Alpha', 'title: a b.txt | text: Beta'],
         ['title: none | text: Alpha'],
     ])
+})
+
+const OPENAI_KEY = 'sk-test'
+const withOpenAI = (t, reply) => {
+    const before = process.env.OPENAI_API_KEY
+    process.env.OPENAI_API_KEY = OPENAI_KEY
+    t.after(() => {
+        if (before === undefined) delete process.env.OPENAI_API_KEY
+        else process.env.OPENAI_API_KEY = before
+    })
+    t.mock.method(console, 'warn', () => {})
+    t.mock.method(globalThis, 'fetch', () => assert.fail('must not reach Ollama'))
+    return t.mock.method(axios, 'post', reply)
+}
+
+test('OpenAI embeds the plain text, and each vector goes with its own', async (t) => {
+    const post = withOpenAI(t, async () => ({
+        status: 200,
+        data: { data: [{ index: 1, embedding: [2] }, { index: 0, embedding: [1] }] },
+    }))
+    const { data } = await send({ provider: 'openai', input: ['Alpha', 'Beta'], kind: 'document', title: 'a.txt' })
+    assert.deepEqual(data, { model: 'text-embedding-3-small', embeddings: [[1], [2]] })
+
+    const [url, body, { headers }] = post.mock.calls[0].arguments
+    assert.equal(url, 'https://api.openai.com/v1/embeddings')
+    assert.deepEqual(body, { model: 'text-embedding-3-small', input: ['Alpha', 'Beta'], encoding_format: 'float' })
+    assert.equal(headers.Authorization, `Bearer ${OPENAI_KEY}`)
+})
+
+test('a long question to OpenAI is cut short, but never a passage', async (t) => {
+    const post = withOpenAI(t, async (url, { input }) => ({
+        status: 200, data: { data: input.map((_, index) => ({ index, embedding: [1] })) },
+    }))
+    const long = 'word '.repeat(9000)
+    await send({ provider: 'openai', input: [long], kind: 'query' })
+    await send({ provider: 'openai', input: [long], kind: 'document' })
+    const [query, passage] = post.mock.calls.map((c) => c.arguments[1].input[0])
+
+    assert.ok(query.length > 15000 && query.length < 25000)
+    assert.equal(passage, long)
+})
+
+test('failures of OpenAI reach the user, and nothing else is tried', async (t) => {
+    let reply
+    withOpenAI(t, async () => reply())
+    const failure = async (next) => {
+        reply = next
+        const { code, data } = await send({ provider: 'openai', input: ['x'], kind: 'document' })
+        assert.equal(code, 502)
+        return data.error
+    }
+    const refuse = (message) => () => ({ status: 400, data: { error: { message } } })
+
+    assert.match(await failure(refuse('Incorrect API key')), /Incorrect API key/)
+    assert.match(await failure(refuse("This model's maximum context length is 8192 tokens")), /Chunk Size/)
+    assert.match(await failure(() => { throw new Error('offline') }), /Cannot reach OpenAI.*RAG Settings/)
+    assert.match(await failure(() => ({ status: 200, data: {} })), /Unexpected/)
+    delete process.env.OPENAI_API_KEY
+    assert.match(await failure(() => assert.fail('called without a key')), /OPENAI_API_KEY is not configured/)
+})
+
+test('a remote Ollama is asked only when it is chosen and set up', async (t) => {
+    const urls = []
+    t.mock.method(globalThis, 'fetch', async (url) => {
+        urls.push(url)
+        return Response.json({ embeddings: [[1]] })
+    })
+    const body = { provider: 'remote', input: ['x'], kind: 'query' }
+
+    assert.equal((await send(body)).code, 400)
+    process.env.OLLAMA_REMOTE_URL = 'http://ollama.example:11434'
+    t.after(() => delete process.env.OLLAMA_REMOTE_URL)
+    assert.equal((await send(body)).code, 200)
+    assert.deepEqual(urls, ['http://ollama.example:11434/api/embed'])
+
+    for (const provider of ['strata', 'constructor', null]) {
+        assert.equal((await send({ ...body, provider })).code, 400, String(provider))
+    }
+})
+
+test('the app and the server name the same models', () => {
+    for (const provider of ['local', 'remote', 'openai']) {
+        assert.ok(canEmbed(provider))
+        assert.equal(getEmbedder(provider).model, getServerEmbedder(provider).model)
+        assert.ok(getEmbedder(provider).minSim < getServerEmbedder(provider).weakScore)
+    }
+    assert.equal(canEmbed('strata'), false)
+})
+
+test('the model judges scores by the scale of the embedding model', () => {
+    const instructions = (embeddingProvider) => {
+        const { input } = chat.buildPayload({
+            input: [{ role: 'user', content: 'Hi' }], ragContext: '[1] x', enableDocumentSearch: true, embeddingProvider,
+        })
+        return JSON.stringify(input)
+    }
+    assert.match(instructions('openai'), /below about 0\.40, call/)
+    for (const provider of ['local', undefined, 'toString']) {
+        assert.match(instructions(provider), /below about 0\.65, call/)
+    }
+    assert.doesNotMatch(instructions('openai'), /WEAK_SCORE/)
 })
 
 test('failures say what to do about them', async (t) => {
