@@ -713,7 +713,7 @@
                             {{ searchableSources.length }}/{{ ragSources.length }} embedded
                         </span>
                         <button v-if="outdatedSources.length" type="button" class="btn btn-link btn-sm p-0 ms-2"
-                            :disabled="ragBusy" v-bs-tooltip="'Indexed with the previous embedding model, so not searched yet'"
+                            :disabled="ragBusy" v-bs-tooltip="'Indexed with another embedding model, so not searched'"
                             @click="onReindex">
                             Re-index {{ outdatedSources.length }}
                         </button>
@@ -784,6 +784,19 @@
         <BaseModal v-if="showRagSettings" id="ragSettingsModal" title="RAG Settings" title-tag="h6" as="form"
             @close="showRagSettings = false" @submit="applyRagSettings">
             <div class="row gy-2 gx-3">
+                <div class="col-12">
+                    <label for="embeddingProvider" class="form-label">Embedding Provider</label>
+                    <select id="embeddingProvider" class="form-select" v-model="ragDraft.embeddingProvider"
+                        :disabled="ragBusy" @change="ragDraft.minSim = draftEmbedder.minSim">
+                        <option v-for="p in embeddingProviders" :key="p.id" :value="p.id">{{ p.label }}</option>
+                    </select>
+                    <div class="form-text">
+                        {{ draftEmbedder.privacy }}
+                        <span v-if="hasEmbeddings && changesEmbeddingModel" class="text-warning">
+                            Files indexed with another model have to be re-indexed to be searched.
+                        </span>
+                    </div>
+                </div>
                 <div class="col-6">
                     <label for="ragTopK" class="form-label">Top K</label>
                     <input type="number" class="form-control" id="ragTopK" min="1" max="32" step="1"
@@ -794,7 +807,7 @@
                     <label for="ragMinSim" class="form-label">Min Similarity</label>
                     <input type="number" class="form-control" id="ragMinSim" min="0" max="1" step="0.01"
                         v-model.number="ragDraft.minSim" />
-                    <div class="form-text">0 &rarr; 1. Good matches score above 0.6.</div>
+                    <div class="form-text">0 &rarr; 1. Good matches score above {{ draftEmbedder.minSim }}.</div>
                 </div>
                 <div class="col-6">
                     <label for="ragChunkTokens" class="form-label">Chunk Size (tokens)</label>
@@ -912,6 +925,7 @@ import { DEFAULT_PERSONA_ID, usePersonas } from '@/composables/usePersonas.js'
 import { useMessageTree } from '@/composables/useMessageTree.js'
 import { deleteChatFile, deleteImagesForMessages, getChatFile, putChatFile } from '@/utils/db.js'
 import { MAX_CHUNK_TOKENS, useRag } from '@/composables/useRag.js'
+import { canEmbed, getEmbedder } from '@/utils/embedders.js'
 import { useToasts } from '@/composables/useToasts.js'
 import { useConfirm } from '@/composables/useConfirm.js'
 import { useDraftImages } from '@/composables/useDraftImages.js'
@@ -1104,6 +1118,14 @@ const scheduleContextUpdate = () => {
 const showRagSettings = ref(false)
 const ragDraft = reactive({ ...ragSettings })
 const questionImageInput = ref(null)
+
+// Kept apart from the chat model on purpose: following it would leave the files out of
+// searches with every change of provider, and send them to OpenAI unasked.
+const embeddingProviders = computed(() => providers.value.filter((p) => canEmbed(p.id)))
+const draftEmbedder = computed(() => getEmbedder(ragDraft.embeddingProvider))
+const changesEmbeddingModel = computed(
+    () => draftEmbedder.value.model !== getEmbedder(ragSettings.embeddingProvider).model,
+)
 const contextFileInput = ref(null)
 const embedFileInput = ref(null)
 const docAccept = DOC_ACCEPT
@@ -2258,6 +2280,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
             docName: docName.value,
             ragContext,
             documentSources: searchable ? searchableSources.value : [],
+            embeddingProvider: ragSettings.embeddingProvider,
             // Only offered when there is something to search; advertising it
             // over an empty index just invites a wasted round trip.
             enableDocumentSearch: searchable,
@@ -2932,15 +2955,36 @@ function applyImageSettings() {
 
 function openRagSettings() {
     Object.assign(ragDraft, ragSettings)
+    // One that has been taken out of the server's settings in the meantime.
+    const offered = embeddingProviders.value.map((p) => p.id)
+    if (offered.length && !offered.includes(ragDraft.embeddingProvider)) {
+        ragDraft.embeddingProvider = offered[0]
+        ragDraft.minSim = draftEmbedder.value.minSim
+    }
     showRagSettings.value = true
 }
 
-function applyRagSettings() {
-    updateRagSettings({ ...ragDraft })
+async function applyRagSettings() {
+    const changedModel = changesEmbeddingModel.value
+
+    try {
+        await updateRagSettings({ ...ragDraft })
+    } catch (err) {
+        showToast(err.message, { type: 'warning' })
+        return
+    }
     // Re-read: the composable clamps, so the draft may not be what was stored.
     Object.assign(ragDraft, ragSettings)
     showRagSettings.value = false
     status.value = 'RAG settings updated'
+
+    const count = outdatedSources.value.length
+    if (changedModel && count) {
+        showToast(
+            `${count} file${count === 1 ? ' has' : 's have'} to be re-indexed to be searched. Press Re-index below the message box.`,
+            { type: 'info', delay: 8000 },
+        )
+    }
 }
 
 // --- Conversation sidebar ---
@@ -4801,6 +4845,10 @@ a.citation-chip:focus-visible {
 
 /* RAG settings controls: number fields are short, so full-width Bootstrap
    inputs would overstate them. */
+#ragSettingsModal .form-select {
+    font-size: 0.85rem;
+}
+
 #ragSettingsModal .form-control {
     max-width: 150px;
     font-size: 0.85rem;

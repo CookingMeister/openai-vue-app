@@ -377,12 +377,12 @@ export const readToolMessages = (messages = []) => {
 
 // --- Embeddings ---
 
-// Always on this machine, and on its CPU: the model is small enough for that,
-// and on the GPU it would compete with the chat model for memory. Without
-// `truncate`, text over the model's context is an error rather than cut short.
-export const embed = async (model, input, { truncate, signal }) => {
+// Always on the CPU: the model is small enough for that, and on the GPU it would
+// compete with the chat model for memory. Without `truncate`, text over the model's
+// context is an error rather than cut short.
+export const embed = async (provider, model, input, { truncate, signal }) => {
     const response = await request(
-        'local',
+        provider,
         'embed',
         { model, input, truncate, options: { num_gpu: 0, num_ctx: EMBED_CONTEXT } },
         AbortSignal.any([signal, AbortSignal.timeout(EMBED_TIMEOUT_MS)]),

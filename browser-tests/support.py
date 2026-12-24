@@ -9,6 +9,7 @@ BACKEND_URL = f'http://127.0.0.1:{BACKEND_PORT}'
 APP_URL = f'http://127.0.0.1:{APP_PORT}/'
 
 EMBEDDING_MODEL = 'embeddinggemma-2:270m'
+OPENAI_EMBEDDING_MODEL = 'text-embedding-3-small'
 
 # Enough context for web results.
 ROOMY = {'contextWindow': 65536, 'defaultMax': 2048, 'setContext': False}
@@ -217,7 +218,9 @@ def fake_embeddings(chat, vector_for=None, fail=False):
             route.fulfill(status=500, json={'error': 'Cannot reach Ollama on this machine'})
         else:
             vectors = [vector_for(text) for text in texts]
-            route.fulfill(json={'model': EMBEDDING_MODEL, 'embeddings': vectors})
+            uses_openai = route.request.post_data_json['provider'] == 'openai'
+            model = OPENAI_EMBEDDING_MODEL if uses_openai else EMBEDDING_MODEL
+            route.fulfill(json={'model': model, 'embeddings': vectors})
 
     chat.page.unroute('**/api/embeddings')
     chat.page.route('**/api/embeddings', answer)

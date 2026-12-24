@@ -64,7 +64,7 @@ def test_dialogs_start_on_the_first_field_and_confirmations_on_cancel(open_chat)
             '() => document.activeElement.id || document.activeElement.textContent.trim()'
         )
 
-    for dialog, field in (('RAG Settings', 'ragTopK'), ('Connections', 'connection-profile')):
+    for dialog, field in (('RAG Settings', 'embeddingProvider'), ('Connections', 'connection-profile')):
         chat.page.locator(f'[aria-label="{dialog}"]').first.click()
         assert focused() == field
         chat.close_dialog()

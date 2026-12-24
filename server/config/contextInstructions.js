@@ -1,10 +1,8 @@
 // Citation instructions sent as a system message whenever document context or
 // retrieved snippets accompany a turn.
 //
-// The 0.65 weak-match figure below belongs to embeddinggemma-2 and chunks of
-// about 500 tokens. Measured on this project's own files, the best passage for a
-// specific question scored 0.68 to 0.80 and for an unrelated one mostly under
-// 0.60, the default minSim. Another model needs both measured again.
+// WEAK_SCORE stands for the weak-match figure of the embedding model that made the
+// scores, which is in embeddings.js.
 
 const CONTEXT_INSTRUCTIONS = {
     base: `### Task:
@@ -34,7 +32,7 @@ Respond to the user query using the provided context, incorporating inline citat
 - A score measures how closely a snippet matched the query, not whether it answers it. A snippet can score well and still be irrelevant.`,
 
     ragSearch: `- These snippets were retrieved using the user's own wording, which is often a poor search query -- especially for short or pronoun-heavy follow-ups. Your own phrasing will usually retrieve better.
-- If no snippet directly addresses the question, or the best score is below about 0.65, call search_documents with a rephrased query before answering.
+- If no snippet directly addresses the question, or the best score is below about WEAK_SCORE, call search_documents with a rephrased query before answering.
 - Do not answer from marginal snippets, and do not state that something is absent from the user's documents without searching first.
 - One rephrased search is enough. If that also comes back empty, say plainly that the documents do not appear to cover it.`,
 
@@ -45,7 +43,7 @@ Respond to the user query using the provided context, incorporating inline citat
 - Prefer snippet citations [id] for specific facts; use document for general background.
 - If sources conflict, acknowledge both perspectives.`,
 
-    hybridSearch: `- If neither the document nor the snippets answer the question, or the best snippet score is below about 0.65, call search_documents with a rephrased query before answering.
+    hybridSearch: `- If neither the document nor the snippets answer the question, or the best snippet score is below about WEAK_SCORE, call search_documents with a rephrased query before answering.
 - One rephrased search is enough. If that also comes back empty, say plainly that the sources do not appear to cover it.`,
 }
 
@@ -78,7 +76,7 @@ export const webInstructions = (today) => `### Web Search:
 
 // The *search entries tell the model to call search_documents, so they are added
 // only when that tool is offered with the request.
-export const contextInstructions = ({ hasDoc, hasRag, canSearch }) => {
+export const contextInstructions = ({ hasDoc, hasRag, canSearch, weakScore }) => {
     const parts = [CONTEXT_INSTRUCTIONS.base]
     if (canSearch) parts.push(CONTEXT_INSTRUCTIONS.search)
 
@@ -92,7 +90,7 @@ export const contextInstructions = ({ hasDoc, hasRag, canSearch }) => {
         if (canSearch) parts.push(CONTEXT_INSTRUCTIONS.ragSearch)
     }
 
-    return parts.join('\n')
+    return parts.join('\n').replaceAll('WEAK_SCORE', weakScore.toFixed(2))
 }
 
 export default contextInstructions

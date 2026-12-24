@@ -1,5 +1,6 @@
 import axios from 'axios'
 
+import { DEFAULT_EMBEDDER, getEmbedder } from '../config/embeddings.js'
 import { getModel, DEFAULT_MODEL_KEY, MODELS } from '../config/models.js'
 import { MAX_SYSTEM_PROMPT_CHARS, readSampling } from '../config/personas.js'
 import { APP_RULES, BUILT_IN_PERSONAS } from '../config/systemPrompt.js'
@@ -142,6 +143,7 @@ const buildContext = ({
     canSearch = false,
     canSearchWeb = false,
     documentIsApart = false,
+    embeddingProvider,
 }) => {
     const names = cleanSourceNames(documentSources)
     const sources = [
@@ -161,7 +163,8 @@ ${ragContext}
 `
     }
 
-    return [...sources, contextInstructions({ hasDoc, hasRag, canSearch }), content]
+    const { weakScore } = getEmbedder(embeddingProvider) ?? getEmbedder(DEFAULT_EMBEDDER)
+    return [...sources, contextInstructions({ hasDoc, hasRag, canSearch, weakScore }), content]
 }
 
 // Holds back the trailing user turn, if that is what it is.
@@ -243,6 +246,7 @@ const buildPayload = ({
     docName = '',
     ragContext = '',
     documentSources = [],
+    embeddingProvider,
     systemPrompt = readSystemPrompt(),
 }) => {
     const key = MODELS[modelKey] ? modelKey : DEFAULT_MODEL_KEY
@@ -261,6 +265,7 @@ const buildPayload = ({
                   ragContext,
                   documentSources,
                   canSearch: enableDocumentSearch,
+                  embeddingProvider,
               },
               systemPrompt,
           )
@@ -335,6 +340,7 @@ const streamLocalChat = async (req, res, { systemPrompt, sampling }) => {
         docName,
         ragContext,
         documentSources,
+        embeddingProvider,
     } = req.body
 
     const compatible = validCompatibleSelection(provider, modelKey)
@@ -372,7 +378,7 @@ const streamLocalChat = async (req, res, { systemPrompt, sampling }) => {
     const messagesFor = (canSearch) => [
         ...buildLocalMessages(
             history,
-            { docContext, docName, ragContext, documentSources, canSearch, canSearchWeb },
+            { docContext, docName, ragContext, documentSources, embeddingProvider, canSearch, canSearchWeb },
             systemPrompt,
         ),
         ...rounds,
@@ -416,6 +422,7 @@ const streamChatCompletion = async (req, res) => {
         docName = '',
         ragContext = '',
         documentSources = [],
+        embeddingProvider,
     } = req.body || {}
 
     if (!Array.isArray(input) || input.length === 0) {
@@ -453,6 +460,7 @@ const streamChatCompletion = async (req, res) => {
         docName,
         ragContext,
         documentSources,
+        embeddingProvider,
         systemPrompt,
     })
 

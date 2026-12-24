@@ -71,7 +71,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 ### Documents and retrieval
 
 - Attach a file as plain context: `.txt`, `.md`, `.log`, `.htm(l)`, `.pdf`, `.docx`, and common source-code extensions. It belongs to its chat and is sent with every question there, cut to what the chosen model has room for (see [File context](#file-context))
-- Or embed files into a browser-side vector store and let the model search them. Embeddings are made by Ollama on the machine running the server; the index lives in IndexedDB and is never uploaded
+- Or embed files into a browser-side vector store and let the model search them. You choose who makes the embeddings: Ollama on the machine running the server, a remote Ollama, or OpenAI (see [Document search](#document-search)). The index lives in IndexedDB and is never uploaded
 - The model can call a `search_documents` tool mid-answer. The tool is *declared* on the server but *executed* in the browser, because that is where the index is: the call is streamed back, the client runs the search and returns the result on a follow-up request
 - Answers cite the chunks they used, with source file and similarity score
 
@@ -102,7 +102,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 
 - A supported, security-patched Node.js release. Tested with Node.js `26.15.1` and npm `11.21.3`; keep your development and deployment runtimes up to date rather than relying only on package engine minimums.
 - An OpenAI API key for cloud features, or an Ollama or Strata server for text chat and titles.
-- Ollama on the same machine for document search, with any provider.
+- For document search: Ollama, best on the same machine, or an OpenAI API key.
 
 ## Setup
 
@@ -202,17 +202,27 @@ For a local model the file is part of the system message, so the server can reus
 
 ### Document search
 
-Documents are embedded by `embeddinggemma-2:270m` on this machine's Ollama (`OLLAMA_LOCAL_URL`), whichever provider answers the chat. Pull it once; it is about 300 MB:
+Documents and the questions asked about them are embedded by the provider chosen in RAG Settings, whichever one answers the chat. The choice does not follow the chat model, as vectors from different models cannot be compared.
+
+| Provider | Model | What leaves this machine |
+| --- | --- | --- |
+| Ollama · Local (default) | `embeddinggemma-2:270m` | Nothing |
+| Ollama · Remote | the same | The text of the files and your questions go to the server at `OLLAMA_REMOTE_URL` |
+| OpenAI | `text-embedding-3-small` | The text of the files and your questions go to OpenAI, which bills you for it, even when a local model answers |
+
+If the chosen provider cannot be reached, questions are answered without the documents. No other one is tried in its place.
+
+For Ollama, pull the model once; it is about 300 MB:
 
 ```bash
 ollama pull embeddinggemma-2:270m
 ```
 
-It runs on the CPU, so it takes no GPU memory from the chat model. A question takes well under a second once the model is loaded; indexing is slower, at roughly a second per 500-token chunk on an older 4-core desktop.
+With Ollama it runs on the CPU, so it takes no GPU memory from the chat model. A question takes well under a second once the model is loaded; indexing is slower, at roughly a second per 500-token chunk on an older 4-core desktop.
 
 The model is told the names of the files ticked in RAG Settings, so it can search for "this file" without asking which one. Those names and the passages that match go to the provider you are chatting with. A model that cannot call tools still gets the passages that match your question; it just cannot search again in its own words. With Ollama and Strata, results are limited to what fits in the model's context, counting the model's own thinking between searches, so a 4,096-token context leaves room for only a few passages.
 
-Files indexed with another embedding model are not searched until you click **Re-index** at the bottom of the page. The stored text is used, so the original files are not needed.
+Files indexed with another embedding model are not searched until you click **Re-index** at the bottom of the page. That is also when their text goes to a provider you have just chosen. The stored text is used, so the original files are not needed. Each model scores on a scale of its own, so choosing one sets **Min Similarity** to what suits it.
 
 ### Web search with local models
 
@@ -321,7 +331,7 @@ The browser reaches every service through these routes. An OpenAI model that is 
 | `POST` | `/api/models/:provider/load` | Loads a model, to learn the context it gets |
 | `POST` | `/api/models/:provider/unload` | Ejects a model from an Ollama server, to free its memory |
 | `POST` | `/api/title` | Generates a conversation title from the first exchange |
-| `POST` | `/api/embeddings` | Batch-embeds text with the local Ollama (`kind`: `query` or `document`) |
+| `POST` | `/api/embeddings` | Batch-embeds text with the chosen provider (`kind`: `query` or `document`) |
 | `POST` | `/api/web/search` | Searches the web with Exa, for local models |
 | `POST` | `/api/web/page` | Returns the text of one public web page, through Exa |
 | `POST` | `/api/image/generate-image` | Generates an image |
@@ -342,7 +352,7 @@ RAG defaults (chunk size, overlap, top-k, similarity floor, token budget) are in
 
 Conversations, attached files, generated images and document embeddings all live in your browser's IndexedDB (`PLBChatDB` and `embeddingsDB`), and personas in its `localStorage`. There is no database on the server and no user accounts. The server holds the API keys, forwards requests, and stores nothing.
 
-Chat history, with the images in it, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Requests to make or change an image go to OpenAI. With Web Search on, a local model's search terms and the addresses of the pages it opens go to Exa; the model writes those terms from your messages. Embedding happens on the machine running the server, but the passages that match a question, and the names of the files searched, go to the provider answering it. Clearing site data deletes the local history, and only a [backup](#backup-and-restore) can bring it back. The app asks the browser not to clear it by itself when disk space runs low, which the browser can refuse, and which is not possible over plain HTTP from another machine.
+Chat history, with the images in it, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Requests to make or change an image go to OpenAI. With Web Search on, a local model's search terms and the addresses of the pages it opens go to Exa; the model writes those terms from your messages. Embedding happens on the machine running the server unless you choose a remote Ollama or OpenAI in RAG Settings, which then get the whole text of the files you index and every question asked while files can be searched. The passages that match a question, and the names of the files searched, go to the provider answering it. Clearing site data deletes the local history, and only a [backup](#backup-and-restore) can bring it back. The app asks the browser not to clear it by itself when disk space runs low, which the browser can refuse, and which is not possible over plain HTTP from another machine.
 
 ## Notes and limits
 
