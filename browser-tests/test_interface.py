@@ -71,7 +71,7 @@ def test_dialogs_start_on_the_first_field_and_confirmations_on_cancel(open_chat)
 
     fake_embeddings(chat)
     add_document(chat)
-    chat.page.locator('.action-control-btn').click()
+    chat.page.locator('[aria-label="RAG Settings"]').click()
     chat.page.get_by_role('button', name='Delete all embeddings').click()
     assert focused() == 'Cancel'
     chat.page.keyboard.press('Enter')
@@ -334,6 +334,52 @@ def test_chat_is_exported_from_the_header_and_from_its_menu(open_chat):
     chat.page.locator('.conversation-menu-btn').click()
     item = chat.page.locator('.dropdown-item', has_text='Export as Markdown')
     assert exported(chat, item) == (name, text)
+
+
+# --- An empty chat ---
+
+
+def test_an_empty_chat_is_empty(open_chat):
+    chat = open_chat()
+    opening = chat.page.get_by_role('heading', name='What can I help with?')
+    meter = chat.page.locator('.context-widget-text')
+    opening.wait_for()
+    assert chat.page.locator('#messageCount').count() == 0
+    # The system prompt alone, without what is kept for the answer.
+    used, window = meter.inner_text().split('/')
+    assert int(used) < 1000 and window.strip() == '1.05M'
+
+    fake_openai(chat)
+    chat.ask_and_wait('hello there')
+    assert opening.count() == 0
+    assert chat.page.locator('#messageCount').inner_text() == '2 messages'
+    chat.page.locator('.new-chat-btn').click()
+    opening.wait_for()
+
+
+def test_send_keeps_its_colour(open_chat):
+    chat = open_chat('ok:1')
+    colour = "() => getComputedStyle(document.querySelector('#sendBtn')).backgroundColor"
+    disabled = chat.page.evaluate(colour)
+    chat.page.fill('#promptInput', 'hello')
+    chat.page.wait_for_timeout(400)
+    assert chat.page.evaluate(colour) == disabled
+
+
+def test_all_embeddings_are_deleted_where_they_are_listed(open_chat):
+    chat = open_chat('ok:1')
+    chat.page.locator('[aria-label="RAG Settings"]').click()
+    delete = chat.page.get_by_role('button', name='Delete all embeddings')
+    assert delete.count() == 0, 'there are none'
+    chat.close_dialog()
+
+    fake_embeddings(chat)
+    add_document(chat)
+    chat.page.locator('[aria-label="RAG Settings"]').click()
+    delete.click()
+    chat.page.locator('#confirmModal .btn-danger').click()
+    chat.page.locator('#ragSettingsModal', has_text='No embedded documents yet').wait_for()
+    assert chat.page.locator('#docStatus').inner_text().strip() == ''
 
 
 # --- Sidebar ---

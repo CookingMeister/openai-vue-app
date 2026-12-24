@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { chunkTextByTokens, estimateTokens, getDocumentRoom, sliceByTokenEstimate } from '../src/composables/useTokens.js'
+import { chunkTextByTokens, estimateContextUsage, estimateTokens, getDocumentRoom, sliceByTokenEstimate } from '../src/composables/useTokens.js'
+import { MODELS, modelsInOrder } from '../../server/config/models.js'
 import { estimateTokens as serverEstimate } from '../../server/utils/tokens.js'
 
 const PROSE = 'The quick brown fox jumps over the lazy dog. '.repeat(50)
@@ -72,4 +73,24 @@ test('every chunk fits, whatever the text, and nothing is lost', () => {
             assert.ok(chunk.tokens <= 303 + 64 * 1.5, `${chunk.tokens}`)
         }
     }
+})
+
+test('the meter is full when only the room for the answer is left', () => {
+    const percent = (draftImageTokens) =>
+        estimateContextUsage({ draftImageTokens, contextWindow: 1000, reservedOutput: 200 }).percent
+
+    assert.equal(percent(0), 0)
+    assert.equal(percent(400), 50)
+    assert.equal(percent(800), 100)
+    assert.equal(estimateContextUsage({ contextWindow: 100, reservedOutput: 200 }).percent, 100)
+})
+
+test('the newest models are listed first, and those of one version in their order', () => {
+    const keys = modelsInOrder().map((m) => m.key)
+
+    assert.equal(keys.length, Object.keys(MODELS).length)
+    assert.equal(keys.at(-1), '5.1')
+    const version = (key) => Number(key.split('-')[0])
+    assert.deepEqual(keys.map(version), keys.map(version).sort((a, b) => b - a))
+    assert.deepEqual(keys.filter((k) => k.startsWith('5.6')), ['5.6-sol', '5.6-terra', '5.6-luna'])
 })

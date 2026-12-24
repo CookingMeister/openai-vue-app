@@ -258,6 +258,10 @@
             <div class="chat-wrapper flex-fill">
                 <div ref="chatContainer" id="chatContainer" class="chat-container flex-fill p-3"
                     @scroll.passive="onChatScroll">
+                    <div v-if="!messages.length" class="empty-chat">
+                        <h1>What can I help with?</h1>
+                        <p v-if="!isNarrow">Paste or drop an image to ask about it, or press Ctrl+K to find an earlier chat.</p>
+                    </div>
                     <div v-for="(msg, idx) in messages" :key="msg.id" :data-message="msg.id"
                         :class="['d-flex', 'align-items-start', 'gap-3', 'mb-4', 'message-fade-in', msg.role === 'user' ? 'flex-row-reverse' : '', foundMessageId === msg.id ? 'is-found' : '']">
                         <div :class="['chat-avatar', 'flex-shrink-0', msg.role === 'user' ? 'bg-secondary' : '']">
@@ -377,7 +381,7 @@
                                             <i class="bi bi-globe2" aria-hidden="true"></i>
                                             {{ WEB_SEARCH_NOTES[msg.webSearch] }}
                                         </div>
-                                        <div v-if="!msg.streaming && !msg.isWelcome && !isImagePending(msg)"
+                                        <div v-if="!msg.streaming && !isImagePending(msg)"
                                             class="message-actions">
                                             <fieldset v-if="branchCount(msg.id) > 1" class="branch-nav">
                                                 <legend class="visually-hidden">Answer versions</legend>
@@ -578,12 +582,6 @@
                                             <i class="bi bi-x-circle me-2"></i>Delete file context
                                         </button>
                                     </li>
-                                    <li>
-                                        <button class="dropdown-item dropdown-item-danger" type="button"
-                                            :disabled="ragBusy" @click="onDeleteAllEmbeddings">
-                                            <i class="bi bi-trash3 me-2"></i>Delete all embeddings
-                                        </button>
-                                    </li>
                                 </ul>
                             </div>
 
@@ -628,7 +626,7 @@
                         <div class="col-auto d-flex align-items-center gap-2">
                             <div class="context-widget position-relative" :class="contextLevel"
                                 role="button" tabindex="0" aria-label="Context estimate"
-                                v-bs-tooltip="`${formatCompactTokens(contextUsage.plannedTotal)} of ${contextLabel} tokens`"
+                                v-bs-tooltip="`${formatCompactTokens(contextUsage.estimatedInput)} of ${contextLabel} tokens in the next question`"
                                 @click="showContextDetail = !showContextDetail"
                                 @keydown.enter.prevent="showContextDetail = !showContextDetail"
                                 @keydown.space.prevent="showContextDetail = !showContextDetail">
@@ -638,7 +636,7 @@
                                 </div>
                                 <div class="context-widget-body">
                                     <span class="context-widget-text">
-                                        {{ formatCompactTokens(contextUsage.plannedTotal) }} /
+                                        {{ formatCompactTokens(contextUsage.estimatedInput) }} /
                                         {{ contextLabel }}
                                     </span>
                                 </div>
@@ -720,7 +718,9 @@
                             Re-index {{ outdatedSources.length }}
                         </button>
                     </small>
-                    <small id="messageCount" style="color: var(--text-muted)">{{ messages.length }} messages</small>
+                    <small v-if="messages.length" id="messageCount" style="color: var(--text-muted)">
+                        {{ messages.length }} message{{ messages.length === 1 ? '' : 's' }}
+                    </small>
                 </div>
             </div>
         </footer>
@@ -843,8 +843,14 @@
                             </div>
                         </div>
                     </fieldset>
-                    <div class="form-text mt-1">
-                        Using {{ searchableSources.length }} of {{ ragSources.length }} embedded files.
+                    <div class="d-flex align-items-center justify-content-between gap-2 mt-2">
+                        <div class="form-text mt-0">
+                            Using {{ searchableSources.length }} of {{ ragSources.length }} embedded files.
+                        </div>
+                        <button type="button" class="btn btn-sm btn-danger text-nowrap" :disabled="ragBusy"
+                            @click="onDeleteAllEmbeddings">
+                            Delete all embeddings
+                        </button>
                     </div>
                 </div>
                 <p v-else class="col-12 form-text mb-0">
@@ -878,7 +884,7 @@
 
 <script setup>
 import { ref, shallowRef, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
-import { markdownToHtml, finalizeMarkdown, escapeHtml } from '@/utils/markdown.js'
+import { finalizeMarkdown, escapeHtml } from '@/utils/markdown.js'
 import { highlightElement } from '@/utils/prism.js'
 import { renderStreamingMarkdown, resetStreamingRender } from '@/utils/streamingMarkdown.js'
 import { messageCopyText, writeClipboard } from '@/utils/clipboard.js'
@@ -953,15 +959,7 @@ const {
     resetTree,
 } = useMessageTree()
 
-// Display only, and never part of the tree: the canned greeting has nothing to
-// branch from and must not be replayed to the model as a real assistant turn.
-// Its id is outside the tree, so the branch switcher never offers it arrows.
-const WELCOME_ID = '__welcome__'
-const welcomeMessage = ref(null)
-
-const messages = computed(() =>
-    welcomeMessage.value ? [welcomeMessage.value, ...selectedPath.value] : selectedPath.value,
-)
+const messages = selectedPath
 
 const status = ref('Ready')
 const promptInput = ref(null)
@@ -1374,11 +1372,11 @@ const contextUsage = computed(() =>
     }),
 )
 
-// Compact so the widget stays narrow: 128000 reads as 128.0k.
+// Compact so the widget stays narrow: 128000 reads as 128k and 1050000 as 1.05M.
 const formatCompactTokens = (num) => {
     if (!Number.isFinite(num)) return '0'
-    if (num >= 1000000) return `${(num / 1000000).toFixed(1)}M`
-    if (num >= 1000) return `${(num / 1000).toFixed(1)}k`
+    if (num >= 1000000) return `${Number((num / 1000000).toFixed(2))}M`
+    if (num >= 1000) return `${Number((num / 1000).toFixed(1))}k`
     return String(num)
 }
 
@@ -1483,28 +1481,18 @@ function timestamp(ts) {
 function longTimestamp(ts) {
     return fullFormat.format(new Date(ts))
 }
-function addWelcomeMessage(
-    resetMsg = "Hello! I'm your AI assistant. Start chatting to get help with any questions you have."
-) {
+
+// Without messages, the chat shows its opening text.
+function clearTranscript() {
     resetTree()
     isFollowing.value = true
-    welcomeMessage.value = {
-        id: WELCOME_ID,
-        content: resetMsg,
-        html: markdownToHtml(resetMsg),
-        role: 'bot',
-        timestamp: Date.now(),
-        // Display only. Without this the canned greeting is replayed to the
-        // model as a real assistant turn on every request.
-        isWelcome: true,
-    }
 }
 
 // --- Lifecycle ---
 let stopWatchingTabs = null
 
 onMounted(async () => {
-    addWelcomeMessage()
+    clearTranscript()
     autoResize()
     document.addEventListener('shown.bs.dropdown', onModelMenuShown)
     document.addEventListener('keydown', onShortcut)
@@ -1998,7 +1986,6 @@ const buildApiHistory = (excludeId = null) =>
         .filter(
             (m) =>
                 !m.isImage &&
-                !m.isWelcome &&
                 m.id !== excludeId &&
                 typeof m.content === 'string' &&
                 m.content.trim(),
@@ -2869,11 +2856,6 @@ async function onClearDocContext() {
 }
 
 async function onDeleteAllEmbeddings() {
-    if (!hasEmbeddings.value) {
-        showToast('No embedded documents to delete', { type: 'info' })
-        return
-    }
-
     const ok = await confirm('Delete all embedded vectors? This cannot be undone.', {
         title: 'Delete embeddings',
         okText: 'Delete all',
@@ -2997,7 +2979,6 @@ async function onOpenConversation(id, messageId = null) {
     lastResolvedRagTokens.value = 0
 
     currentConversationId.value = id
-    welcomeMessage.value = null
     openStatsFor.value = null
     cancelEditPrompt()
 
@@ -3130,7 +3111,7 @@ function onNewChat() {
     startNewConversation()
     enterChat()
     lastResolvedRagTokens.value = 0
-    addWelcomeMessage()
+    clearTranscript()
     input.value = ''
     chatSearch.value = ''
     takeImages()
@@ -3197,7 +3178,7 @@ async function onDeleteConversation(conv) {
 function showEmptyChat() {
     enterChat()
     lastResolvedRagTokens.value = 0
-    addWelcomeMessage()
+    clearTranscript()
     status.value = 'Ready'
 }
 
@@ -3330,6 +3311,23 @@ main.flex-fill,
     min-height: 0;
     display: flex;
     flex-direction: column;
+}
+
+.empty-chat {
+    margin: auto;
+    padding: 1rem;
+    text-align: center;
+}
+
+.empty-chat h1 {
+    font-size: 1.5rem;
+    font-weight: 500;
+}
+
+.empty-chat p {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 0.875rem;
 }
 
 /* Over the end of the chat, just above the message box. */
@@ -5222,8 +5220,8 @@ pre[class*="language-"] {
 }
 
 .btn-primary:disabled {
-    background-color: var(--bg-bot);
-    border-color: var(--bg-bot);
+    background-color: var(--bg-accent);
+    border-color: var(--bg-accent);
     cursor: not-allowed;
     opacity: 0.45;
 }

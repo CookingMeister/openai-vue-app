@@ -571,7 +571,9 @@ export const estimateContextUsage = ({
 
     const plannedTotal = estimatedInput + reservedOutput
     const remaining = Math.max(0, contextWindow - plannedTotal)
-    const percent = contextWindow ? Math.min(100, (plannedTotal / contextWindow) * 100) : 0
+    // Of the room there is for the input, as the rest is kept for the answer.
+    const room = contextWindow - reservedOutput
+    const percent = room > 0 ? Math.min(100, (estimatedInput / room) * 100) : 100
 
     return {
         contextWindow,

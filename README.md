@@ -47,7 +47,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 - Web search when you switch it on: OpenAI's own for OpenAI models, [Exa](https://exa.ai) for local models. Answers list the pages they cite as links
 - Per-response stats: token counts, cached and reasoning tokens, time to first text, elapsed time, tokens/sec. Replies from Ollama and Strata add prompt reading and generation time as measured by the server, and Ollama's the model load; prompt speed appears when the server reports how much of the prompt came from its cache
 - Images in a question: paste them, drop them on the app or pick them from the + menu, up to six at a time. Works with the OpenAI models, and with Ollama and Strata models that can see (see [Images in questions](#images-in-questions))
-- A live context estimate for the next request, broken down by history, draft, documents and RAG
+- A live estimate of how much of the context the next request takes up, broken down by history, draft, documents and RAG
 - Regenerate, edit-and-resend, copy, and delete on any exchange
 
 ### Personas

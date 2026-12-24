@@ -262,7 +262,7 @@ def test_a_chat_open_in_two_tabs_stays_the_same_in_both(open_chat):
     choose_delete(other)
     other.page.locator('#confirmModal .btn-danger').click()
     chat.page.locator('.toast', has_text='deleted in another tab').wait_for()
-    assert 'assistant' in chat.answers()[0], 'no welcome message'
+    chat.page.get_by_role('heading', name='What can I help with?').wait_for()
     chat.ask_and_wait('start over')
     assert len(chat.saved()) == 1
 
@@ -320,7 +320,7 @@ def test_deleting_the_last_exchange_removes_the_chat(open_chat):
     chat.ask_and_wait('hello there')
     delete_last_exchange(chat)
     assert chat.saved() == []
-    assert 'assistant' in chat.answers()[0], 'no welcome message'
+    chat.page.get_by_role('heading', name='What can I help with?').wait_for()
 
     chat.ask_and_wait('start over')
     assert len(chat.saved()) == 1

@@ -3,6 +3,7 @@
 import json
 from base64 import b64decode, b64encode
 
+import pytest
 from support import SOME_TEXT, fake_openai, sse
 
 # The smallest valid PNG.
@@ -284,8 +285,9 @@ def test_image_has_stats_that_are_saved_and_buttons_within_the_picture(open_chat
             return [outer.width, outer.height, outer.top, icon.width, icon.height]
         })
     """)
-    assert edit == download
-    assert edit[3:] == [16, 16]
+    # The browser rounds a position, which can add a hundred-thousandth of a pixel.
+    assert edit == pytest.approx(download, abs=0.01)
+    assert edit[3:] == pytest.approx([16, 16], abs=0.01)
 
     for _ in range(2):
         chat.page.get_by_role('button', name='Response stats').click()
