@@ -147,7 +147,7 @@ def test_images_can_be_pasted_and_dropped(open_chat):
 
     # Would open in place of the app.
     assert hand_over(chat, 'drop', '.chat-sidebar', name='notes.txt', mime_type='text/plain')
-    chat.page.locator('.toast', has_text='Only images can be dropped').wait_for()
+    chat.page.get_by_role('dialog', name='Add notes.txt').wait_for()
     assert thumbnails.count() == 2
 
 

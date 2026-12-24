@@ -355,6 +355,70 @@ def test_index_from_an_older_version_is_reindexed_on_request(open_chat):
     assert reindex.count() == 0
 
 
+DROP = """
+(files) => {
+    const transfer = new DataTransfer()
+    for (const [name, type, text] of files) transfer.items.add(new File([text], name, { type }))
+    const event = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer })
+    document.querySelector('#chatContainer').dispatchEvent(event)
+}
+"""
+
+
+def drop(chat, *names):
+    """Drops documents that each say what they are called."""
+    chat.page.evaluate(DROP, [[name, '', f'Alpha text of {name}'] for name in names])
+
+
+def test_dropped_document_is_used_in_the_chat(open_chat):
+    chat = open_chat('ok:1')
+    batches = fake_embeddings(chat)
+    use = chat.page.get_by_role('button', name='Use in this chat')
+    status = chat.page.locator('#docStatus')
+
+    drop(chat, 'first.md')
+    chat.page.get_by_role('dialog', name='Add first.md').wait_for()
+    chat.close_dialog()
+    assert status.inner_text().strip() == '', 'added although it was cancelled'
+
+    drop(chat, 'first.md')
+    use.click()
+    status.get_by_text('first.md').wait_for()
+    chat.ask_and_wait('hello there')
+    assert 'Alpha text of first.md' in str(last_chat()['messages'])
+
+    drop(chat, 'second.md')
+    assert 'It replaces first.md' in use.inner_text()
+    use.click()
+    status.get_by_text('second.md').wait_for()
+    assert batches == [], 'embedded unasked'
+
+
+def test_dropped_documents_are_indexed(open_chat):
+    chat = open_chat('ok:1')
+    batches = fake_embeddings(chat)
+    drop(chat, 'first.md', 'second.py', 'film.mp4')
+    chat.page.locator('.toast', has_text='Unsupported file type: film.mp4').wait_for()
+    dialog = chat.page.get_by_role('dialog', name='Add 2 documents')
+    assert dialog.locator('li').all_inner_texts() == ['first.md', 'second.py']
+    assert 'embedded on this computer' in dialog.inner_text()
+    assert dialog.get_by_role('button', name='Use in this chat').is_disabled()
+
+    dialog.get_by_role('button', name='Index for searching').click()
+    chat.page.locator('#docStatus', has_text='2/2 embedded').wait_for()
+    assert [text for batch in batches for text in batch] == [
+        'Alpha text of first.md',
+        'Alpha text of second.py',
+    ]
+
+
+def test_dropped_file_that_cannot_be_read_opens_no_dialog(open_chat):
+    chat = open_chat('ok:1')
+    drop(chat, 'film.mp4')
+    chat.page.locator('.toast', has_text='Unsupported file type: film.mp4').wait_for()
+    assert chat.page.locator('#droppedFilesModal').count() == 0
+
+
 def choose_embedder(chat, name):
     """Returns what the dialog says about it."""
     chat.page.locator('[aria-label="RAG Settings"]').click()
