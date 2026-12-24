@@ -70,6 +70,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 
 ### Documents and retrieval
 
+- Drop documents on the app, and it asks whether to use one in this chat or index them for searching. The + menu does the same
 - Attach a file as plain context: `.txt`, `.md`, `.log`, `.htm(l)`, `.pdf`, `.docx`, and common source-code extensions. It belongs to its chat and is sent with every question there, cut to what the chosen model has room for (see [File context](#file-context))
 - Or embed files into a browser-side vector store and let the model search them. You choose who makes the embeddings: Ollama on the machine running the server, a remote Ollama, or OpenAI (see [Document search](#document-search)). The index lives in IndexedDB and is never uploaded
 - The model can call a `search_documents` tool mid-answer. The tool is *declared* on the server but *executed* in the browser, because that is where the index is: the call is streamed back, the client runs the search and returns the result on a follow-up request

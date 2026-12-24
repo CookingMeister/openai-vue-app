@@ -260,7 +260,7 @@
                     @scroll.passive="onChatScroll">
                     <div v-if="!messages.length" class="empty-chat">
                         <h1>What can I help with?</h1>
-                        <p v-if="!isNarrow">Paste or drop an image to ask about it, or press Ctrl+K to find an earlier chat.</p>
+                        <p v-if="!isNarrow">Drop an image or a document to ask about it, or press Ctrl+K to find an earlier chat.</p>
                     </div>
                     <div v-for="(msg, idx) in messages" :key="msg.id" :data-message="msg.id"
                         :class="['d-flex', 'align-items-start', 'gap-3', 'mb-4', 'message-fade-in', msg.role === 'user' ? 'flex-row-reverse' : '', foundMessageId === msg.id ? 'is-found' : '']">
@@ -878,6 +878,9 @@
             </template>
         </BaseModal>
 
+        <DroppedFiles v-if="droppedFiles.length" :files="droppedFiles" @close="droppedFiles = []"
+            @context="onUseDropped(addContextFile, $event)" @embed="onUseDropped(embedFiles, $event)" />
+
         <ConfirmModal />
 
         <Teleport to="body">
@@ -947,6 +950,7 @@ import ConfirmModal from '@/components/ConfirmModal.vue'
 import SurfacePopover from '@/components/SurfacePopover.vue'
 import StreamingBorder from '@/components/StreamingBorder.vue'
 import DraftImages from '@/components/DraftImages.vue'
+import DroppedFiles from '@/components/DroppedFiles.vue'
 import QuestionImages from '@/components/QuestionImages.vue'
 
 // --- State ---
@@ -2763,10 +2767,23 @@ function onDrop(event) {
     const files = [...event.dataTransfer.files]
     const images = files.filter(isImageFile)
 
+    const documents = files.filter((file) => !isImageFile(file) && isSupportedDocument(file))
+    const others = files.filter((file) => !images.includes(file) && !documents.includes(file))
+
     if (images.length) attachToQuestion(images)
-    if (images.length < files.length) {
-        showToast('Only images can be dropped here. Use the + menu to add documents.', { type: 'warning' })
+    droppedFiles.value = documents
+    if (others.length) {
+        const names = others.map(getBaseName).join(', ')
+        showToast(`Unsupported file type: ${names}`, { type: 'warning' })
     }
+}
+
+// Documents waiting for the user to say what they are for.
+const droppedFiles = shallowRef([])
+
+function onUseDropped(use, dropped) {
+    droppedFiles.value = []
+    use(dropped)
 }
 
 // --- Documents & RAG ---
@@ -2775,8 +2792,10 @@ async function onPickContextFile(event) {
     const file = event.target.files?.[0]
     event.target.value = '' // let the same file be chosen again
 
-    if (!file) return
+    if (file) await addContextFile(file)
+}
 
+async function addContextFile(file) {
     const visit = chatVisit
 
     if (!isSupportedDocument(file)) {
@@ -2813,8 +2832,10 @@ async function onPickEmbedFiles(event) {
     const files = [...(event.target.files || [])]
     event.target.value = ''
 
-    if (!files.length) return
+    await embedFiles(files)
+}
 
+async function embedFiles(files) {
     for (const file of files) {
         const name = getBaseName(file)
 
