@@ -1,5 +1,5 @@
 <template>
-    <div class="d-flex vh-100 app-shell">
+    <div class="d-flex vh-100 app-shell" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop">
         <aside :class="['chat-sidebar', sidebarOpen ? 'is-open' : 'closed']">
             <div class="sidebar-top">
                 <button class="btn btn-outline-secondary sidebar-toggle-btn" type="button"
@@ -470,6 +470,7 @@
                                     </div>
                                 </template>
                                 <template v-else>
+                                    <QuestionImages v-if="msg.images?.length" :images="msg.images" />
                                     <div v-if="editingMessageId === msg.id" class="edit-prompt-box">
                                         <textarea class="form-control form-control-sm" rows="3" v-model="editDraft"
                                             aria-label="Edit message" @keydown.esc.prevent="cancelEditPrompt"
@@ -537,7 +538,8 @@
 
         <footer class="app-header">
             <div class="chat-wrapper px-3 pt-3">
-                <div :class="['input-area', 'rounded', 'p-3', activePromptMode ? 'prompt-mode-active' : '']">
+                <div :class="['input-area', 'rounded', 'p-3', activePromptMode ? 'prompt-mode-active' : '', isDropTarget ? 'is-drop-target' : '']">
+                    <DraftImages />
                     <div class="row g-2 align-items-center flex-nowrap">
                         <!-- LEFT: actions -->
                         <div class="col-auto">
@@ -573,6 +575,12 @@
                                         </button>
                                     </li>
                                     <li><hr class="dropdown-divider" /></li>
+                                    <li>
+                                        <button class="dropdown-item" type="button"
+                                            @click="questionImageInput?.click()">
+                                            <i class="bi bi-paperclip me-2"></i>Add images to question
+                                        </button>
+                                    </li>
                                     <li>
                                         <button class="dropdown-item" type="button"
                                             @click="contextFileInput?.click()">
@@ -620,6 +628,8 @@
                                 </span>
                             </div>
 
+                            <input ref="questionImageInput" type="file" class="d-none" multiple accept="image/*"
+                                aria-label="Images for the question" @change="onPickImages" />
                             <input ref="contextFileInput" type="file" class="d-none" :accept="docAccept"
                                 @change="onPickContextFile" />
                             <input ref="embedFileInput" type="file" class="d-none" multiple :accept="docAccept"
@@ -632,7 +642,8 @@
                             <textarea ref="promptInput" id="promptInput"
                                 class="form-control message-input w-100"
                                 :placeholder="promptPlaceholder" rows="1"
-                                v-model="input" @input="autoResize" @keydown="onInputKeydown"></textarea>
+                                v-model="input" @input="autoResize" @keydown="onInputKeydown"
+                                @paste="onPaste"></textarea>
                         </div>
 
                         <!-- RIGHT: context widget + send -->
@@ -701,7 +712,7 @@
                             </div>
 
                             <button id="sendBtn"
-                                :disabled="!canStop && (!modelsLoaded || isSending || !input.trim())"
+                                :disabled="!canStop && (!modelsLoaded || isSending || isPreparingImages || !input.trim())"
                                 :class="['btn', 'd-flex', 'align-items-center', 'gap-1', 'control-h-36', canStop ? 'btn-danger' : 'btn-primary']"
                                 v-bs-tooltip="canStop ? 'Stop (abort current response)' : ''"
                                 @click="onSendOrStop">
@@ -894,6 +905,13 @@ import { messageCopyText, writeClipboard } from '@/utils/clipboard.js'
 import { createImageStats, statsRows } from '@/utils/responseStats.js'
 import { base64ToBlob, toFileName, clickDownloadLink, IMAGE_FORMAT, IMAGE_MIME } from '@/utils/image.js'
 import { conversationToMarkdown } from '@/utils/exportMarkdown.js'
+import {
+    estimateImageTokens,
+    LOCAL_IMAGE_BYTES,
+    OPENAI_IMAGE_BYTES,
+    withImageData,
+} from '@/utils/attachedImages.js'
+import { nextNodeId } from '@/utils/messageTree.js'
 
 import { thinkingLabel, useModels } from '@/composables/useModels.js'
 import { useChatStream } from '@/composables/useChatStream.js'
@@ -910,6 +928,7 @@ import { deleteChatFile, deleteImagesForMessages, getChatFile, putChatFile } fro
 import { MAX_CHUNK_TOKENS, useRag } from '@/composables/useRag.js'
 import { useToasts } from '@/composables/useToasts.js'
 import { useConfirm } from '@/composables/useConfirm.js'
+import { useDraftImages } from '@/composables/useDraftImages.js'
 import {
     useImageSettings,
     IMAGE_SIZES,
@@ -925,6 +944,8 @@ import PersonaSettings from '@/components/PersonaSettings.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import SurfacePopover from '@/components/SurfacePopover.vue'
 import StreamingBorder from '@/components/StreamingBorder.vue'
+import DraftImages from '@/components/DraftImages.vue'
+import QuestionImages from '@/components/QuestionImages.vue'
 
 // --- State ---
 const input = ref('')
@@ -1010,6 +1031,7 @@ const {
     renameConversation,
     setConversationPersona,
     removeConversation,
+    giveConversationId,
     startNewConversation,
     persistImage,
     getImageBlob,
@@ -1056,6 +1078,7 @@ const systemPromptTokens = computed(
 const { toasts, showToast, dismissToast } = useToasts()
 const { confirm } = useConfirm()
 const { imageSettings, setImageSettings } = useImageSettings()
+const { draftImages, isPreparing: isPreparingImages, addImages, removeImage, takeImages } = useDraftImages()
 const imageSizes = IMAGE_SIZES
 const imageQualities = IMAGE_QUALITIES
 
@@ -1100,6 +1123,7 @@ const scheduleContextUpdate = () => {
 
 const showRagSettings = ref(false)
 const ragDraft = reactive({ ...ragSettings })
+const questionImageInput = ref(null)
 const contextFileInput = ref(null)
 const embedFileInput = ref(null)
 const docAccept = DOC_ACCEPT
@@ -1110,6 +1134,7 @@ const DEFAULT_PLACEHOLDER = 'Type your message ... (Shift+Enter for new line)'
 const SHORT_PLACEHOLDER = 'Type your message ...'
 const IMAGE_PLACEHOLDER = 'Describe your image ...'
 const IMAGE_EDIT_PLACEHOLDER = 'Describe the change, then press Send'
+const ABOUT_IMAGE_PLACEHOLDER = 'Ask something about the image ...'
 
 const activePromptMode = ref(null)
 
@@ -1136,8 +1161,18 @@ narrowScreen.addEventListener('change', (event) => { isNarrow.value = event.matc
 const promptPlaceholder = computed(() => {
     if (editingImage.value) return IMAGE_EDIT_PLACEHOLDER
     if (isImageMode.value) return IMAGE_PLACEHOLDER
+    if (draftImages.value.length) return ABOUT_IMAGE_PLACEHOLDER
     return isNarrow.value ? SHORT_PLACEHOLDER : DEFAULT_PLACEHOLDER
 })
+
+// A picture is made from words alone, so images for a question cannot go along.
+const dropDraftImages = () => {
+    if (!draftImages.value.length) return
+    for (const { id } of draftImages.value) removeImage(id)
+    showToast('The images for your question were removed.', { type: 'info' })
+}
+
+watch(isImageMode, (isOn) => { if (isOn) dropDraftImages() })
 
 const togglePromptMode = (mode) => {
     activePromptMode.value = activePromptMode.value === mode ? null : mode
@@ -1307,6 +1342,7 @@ const contextUsage = computed(() =>
     estimateContextUsage({
         history: buildApiHistory(),
         draftPrompt: debouncedDraft.value,
+        draftImageTokens: estimateImageTokens(draftImages.value),
         docTokens: documentTokens.value,
         ragTokens: lastResolvedRagTokens.value,
         contextWindow: activeModel.value?.contextWindow ?? 128000,
@@ -1943,7 +1979,13 @@ const buildApiHistory = (excludeId = null) =>
                 typeof m.content === 'string' &&
                 m.content.trim(),
         )
-        .map((m) => ({ role: toApiRole(m.role), content: m.content }))
+        .map((m) => ({
+            role: toApiRole(m.role),
+            content: m.content,
+            ...(m.images?.length
+                ? { images: m.images, imageTokens: estimateImageTokens(m.images) }
+                : {}),
+        }))
 
 const budgetOptions = () => ({
     contextWindow: activeModel.value?.contextWindow ?? 128000,
@@ -2076,7 +2118,10 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         selected = selectHistory()
     }
 
-    const apiInput = [...selected.systems, ...selected.convo]
+    const apiInput = await withImageData([...selected.systems, ...selected.convo], {
+        readBlob: (image) => image.blob ?? getImageBlob(image.id).catch(() => null),
+        maxBytes: isLocal.value ? LOCAL_IMAGE_BYTES : OPENAI_IMAGE_BYTES,
+    })
 
     const modelId = activeModel.value?.id
 
@@ -2270,9 +2315,10 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         botMsg.citations = turnCitations.length ? usedSources(turnCitations, result.text) : null
 
         // Injected documents and web results are billed as input but are not part
-        // of selected.tokens. Don't attribute their cost to ordinary messages
+        // of selected.tokens, and what an image costs is only a guess. Don't attribute their cost to ordinary messages
         // when calibrating the history meter.
-        const hasExtraInput = docContext.value || searchable || useWebSearch
+        const hasExtraInput =
+            docContext.value || searchable || useWebSearch || apiInput.some((m) => m.images)
 
         if (modelId && !hasExtraInput && !result.aborted) {
             estimatorRatio[modelId] = nextHistoryRatio(
@@ -2337,9 +2383,35 @@ const appendBotPlaceholder = (parentId) =>
         parentId,
     )
 
+// A question's images, stored under ids of their own and ready to show. A rewritten
+// question gets copies, so that either version can be deleted without the other.
+const attachImages = (userMsg, images) => {
+    giveConversationId()
+
+    userMsg.images = images.map(({ id, name, width, height, blob }) => {
+        // Not waited for: the question is sent from the bytes that are already here.
+        persistImage({ id, messageId: userMsg.id, blob, prompt: name }).catch((err) => {
+            console.warn('Failed to store an image:', err)
+            showToast(`${name} could not be saved. It is gone once you leave this chat.`, {
+                type: 'warning',
+            })
+        })
+        return { id, name, width, height, blob, url: createImageUrl(id, blob) }
+    })
+}
+
+const copyImages = async (images = []) => {
+    const copies = []
+    for (const image of images) {
+        const blob = image.blob ?? (await getImageBlob(image.id).catch(() => null))
+        if (blob) copies.push({ ...image, id: nextNodeId(), blob })
+    }
+    return copies
+}
+
 async function send() {
     const prompt = input.value.trim()
-    if (!prompt || !canStartTurn()) return
+    if (!prompt || isPreparingImages.value || !canStartTurn()) return
 
     input.value = ''
     autoResize()
@@ -2356,12 +2428,13 @@ async function send() {
         return
     }
 
-    appendNode({
+    const userMsg = appendNode({
         content: prompt,
         html: '',
         role: 'user',
         timestamp: Date.now(),
     })
+    if (draftImages.value.length) attachImages(userMsg, takeImages())
 
     scrollToBottom()
 
@@ -2480,7 +2553,7 @@ async function onDeleteMessage(botMsg) {
     if (!ok) return
 
     const removed = deleteSubtree(target.id)
-    const withImages = removed.filter((m) => m.imageId).map((m) => m.id)
+    const withImages = removed.filter((m) => m.imageId || m.images?.length).map((m) => m.id)
 
     if (withImages.length) {
         try {
@@ -2549,6 +2622,10 @@ async function confirmEditPrompt(msg) {
         return
     }
 
+    const images = await copyImages(msg.images)
+    // Meanwhile another chat may have been opened, or a question asked in this one.
+    if (!getNode(msg.id) || !canStartTurn()) return
+
     // Same parent as the prompt being rewritten, so both versions answer the
     // same history and the switcher can move between them.
     const userMsg = appendNode(
@@ -2560,6 +2637,7 @@ async function confirmEditPrompt(msg) {
         },
         node.parentId,
     )
+    if (images.length) attachImages(userMsg, images)
 
     const botMsg = appendBotPlaceholder(userMsg.id)
 
@@ -2598,6 +2676,63 @@ function enterChat({ file, personaId } = {}) {
     fileIsStored = true
     if (file) setDocContext(file.text, file.name)
     else clearDocContext()
+}
+
+// --- Images for a question ---
+
+const attachToQuestion = (files) => {
+    // Pasted while the box is set to making pictures: a question about them comes first.
+    if (isImageMode.value) clearPromptMode()
+    addImages(files)
+    nextTick(() => promptInput.value?.focus())
+}
+
+const isImageFile = (file) => file.type.startsWith('image/')
+
+function onPickImages(event) {
+    const files = [...(event.target.files || [])]
+    event.target.value = '' // let the same file be chosen again
+    if (files.length) attachToQuestion(files)
+}
+
+function onPaste(event) {
+    const { files, types } = event.clipboardData
+    const images = [...files].filter(isImageFile)
+
+    // Cells of a spreadsheet, for one, are copied as text and as a picture of it.
+    if (!images.length || types.includes('text/plain')) return
+
+    event.preventDefault()
+    attachToQuestion(images)
+}
+
+// Files dropped beside the message box would otherwise replace the app in this tab.
+const isDropTarget = ref(false)
+const bringsFiles = (event) => event.dataTransfer?.types.includes('Files')
+
+function onDragOver(event) {
+    if (!bringsFiles(event)) return
+    event.preventDefault()
+    isDropTarget.value = true
+}
+
+function onDragLeave(event) {
+    // Also fires on the way from one element to the next inside it.
+    if (!event.currentTarget.contains(event.relatedTarget)) isDropTarget.value = false
+}
+
+function onDrop(event) {
+    isDropTarget.value = false
+    if (!bringsFiles(event)) return
+    event.preventDefault()
+
+    const files = [...event.dataTransfer.files]
+    const images = files.filter(isImageFile)
+
+    if (images.length) attachToQuestion(images)
+    if (images.length < files.length) {
+        showToast('Only images can be dropped here. Use the + menu to add documents.', { type: 'warning' })
+    }
 }
 
 // --- Documents & RAG ---
@@ -2859,11 +2994,20 @@ async function showStoredMessages(conv, openAt) {
             html: stored.role === 'assistant' ? renderAnswerHtml(stored.content, stored.errorText) : '',
             timestamp: stored.timestamp || Date.now(),
             stats: stored.stats || null,
+            images: stored.images?.map((image) => ({ ...image, url: null })),
         }),
         openAt,
     )
 
     for (const msg of restored) {
+        for (const image of msg.images || []) {
+            const url = await getImageObjectUrl(image.id)
+            if (currentConversationId.value !== conv.id) return false
+
+            image.url = url
+            image.isMissing = !url
+        }
+
         if (!msg.image) continue
 
         msg.isImage = true
@@ -2938,6 +3082,7 @@ function onNewChat() {
     lastResolvedRagTokens.value = 0
     addWelcomeMessage()
     input.value = ''
+    takeImages()
     status.value = 'Ready'
     uncoverChat()
     nextTick(autoResize)
@@ -4705,6 +4850,12 @@ a.citation-chip:focus-visible {
 .input-area {
     background-color: var(--bg-tertiary);
     border: 1px solid var(--border-color);
+}
+
+/* Where a file that is dragged over the chat will go. */
+.input-area.is-drop-target {
+    border-color: var(--bg-bot);
+    box-shadow: 0 0 0 0.2rem rgba(99, 102, 241, 0.25);
 }
 
 /* General Input Style, DRY via grouping */

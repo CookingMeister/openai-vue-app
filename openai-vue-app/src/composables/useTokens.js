@@ -120,7 +120,8 @@ export const estimateMessageTokensWithOverhead = (message, ratio = 1) => {
     }
 
     const raw = estimateTokens(message.content) + 6
-    return Math.round(raw * ratio)
+    // The ratio is about words. What an image costs follows from its size.
+    return Math.round(raw * ratio) + (message.imageTokens || 0)
 }
 
 // Server usage includes the system prompt. Short histories are too sensitive
@@ -531,6 +532,7 @@ const CONTEXT_WRAPPER_TOKENS = 24
 export const estimateContextUsage = ({
     history = [],
     draftPrompt = '',
+    draftImageTokens = 0,
     docTokens = 0,
     ragTokens = 0,
     contextWindow = 128000,
@@ -554,9 +556,9 @@ export const estimateContextUsage = ({
 
     const draft = String(draftPrompt || '').trim()
 
-    const draftTokens = draft
-        ? estimateMessageTokensWithOverhead({ role: 'user', content: draft }, ratio)
-        : 0
+    const draftTokens =
+        draftImageTokens +
+        (draft ? estimateMessageTokensWithOverhead({ role: 'user', content: draft }, ratio) : 0)
 
     let wrapperTokens = 0
     if (docTokens > 0) wrapperTokens += CONTEXT_WRAPPER_TOKENS

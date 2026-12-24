@@ -19,6 +19,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
   - [Who can call the API](#who-can-call-the-api)
   - [Ollama (optional)](#ollama-optional)
   - [Strata (optional)](#strata-optional)
+  - [Images in questions](#images-in-questions)
   - [File context](#file-context)
   - [Document search](#document-search)
   - [Web search with local models](#web-search-with-local-models)
@@ -44,6 +45,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 - Model registry (GPT-5.1 through GPT-6.3 Astra) with per-model reasoning effort remembered across sessions
 - Web search when you switch it on: OpenAI's own for OpenAI models, [Exa](https://exa.ai) for local models. Answers list the pages they cite as links
 - Per-response stats: token counts, cached and reasoning tokens, time to first text, elapsed time, tokens/sec. Replies from Ollama and Strata add prompt reading and generation time as measured by the server, and Ollama's the model load; prompt speed appears when the server reports how much of the prompt came from its cache
+- Images in a question: paste them, drop them on the app or pick them from the + menu, up to six at a time. Works with the OpenAI models, and with Ollama and Strata models that can see (see [Images in questions](#images-in-questions))
 - A live context estimate for the next request, broken down by history, draft, documents and RAG
 - Regenerate, edit-and-resend, copy, and delete on any exchange
 
@@ -175,6 +177,14 @@ Strata then appears as a provider in the model menu and in Connections, and work
 - A title never makes Strata switch models. If another model has been loaded in the meantime, the chat keeps its provisional title until a later answer.
 - The waiting times described for Ollama apply here too. A model that takes longer than 285 seconds to load can make the question fail; ask again once it is loaded.
 - Thinking tokens are part of the output count; Strata does not report them separately.
+
+### Images in questions
+
+Each image is drawn anew in the browser before it is stored or sent: at most 2048 pixels on its long side and about 900 KB, as PNG or, if that is too large, as JPEG. What a camera writes into a file, such as the place a photo was taken, is left out.
+
+An image goes along with every later question of its chat, like the text does, so it keeps taking up context and is billed each time. The context estimate counts it the way OpenAI does for most of its models; local models can differ. The newest images are sent first, up to 30 MB in a request to OpenAI and 5.4 MB to a local server, and the model is told how many are left out.
+
+Ollama says whether a model can see images, and a question with one is refused if it cannot. Strata has to be started with a projector (`--mmproj`), and says so only when it gets an image. Images from earlier in the chat do not stop a question without any: a model that cannot see is told that there were some. Strata accepts requests of 8 MB unless it is started with a higher `--max-body`.
 
 ### File context
 
@@ -316,7 +326,7 @@ RAG defaults (chunk size, overlap, top-k, similarity floor, token budget) are in
 
 Conversations, attached files, generated images and document embeddings all live in your browser's IndexedDB (`PLBChatDB` and `embeddingsDB`), and personas in its `localStorage`. There is no database on the server and no user accounts. The server holds the API keys, forwards requests, and stores nothing.
 
-Chat history, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Image requests go to OpenAI. With Web Search on, a local model's search terms and the addresses of the pages it opens go to Exa; the model writes those terms from your messages. Embedding happens on the machine running the server, but the passages that match a question, and the names of the files searched, go to the provider answering it. Clearing site data deletes the local history irreversibly. The app asks the browser not to clear it by itself when disk space runs low, which the browser can refuse, and which is not possible over plain HTTP from another machine.
+Chat history, with the images in it, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Requests to make or change an image go to OpenAI. With Web Search on, a local model's search terms and the addresses of the pages it opens go to Exa; the model writes those terms from your messages. Embedding happens on the machine running the server, but the passages that match a question, and the names of the files searched, go to the provider answering it. Clearing site data deletes the local history irreversibly. The app asks the browser not to clear it by itself when disk space runs low, which the browser can refuse, and which is not possible over plain HTTP from another machine.
 
 ## Notes and limits
 

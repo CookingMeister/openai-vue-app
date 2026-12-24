@@ -24,6 +24,10 @@ app.use((req, res, next) => {
 // Ahead of the body parsers, so a refused request is never read.
 app.use(sameSiteOnly)
 
+// A question can carry images, and so can the ones before it. The app sends at most
+// about 40 MB of them.
+app.use('/api/chat', express.json({ limit: '64mb' }))
+
 // The default 100kb cap is far too small here: the history budget alone allows
 // ~100k tokens, and an embedding batch of 64 prose chunks clears it easily.
 app.use(express.json({ limit: '10mb' }))

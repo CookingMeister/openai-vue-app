@@ -8,6 +8,7 @@
 //   tool:1     searches documents once      loop:1     never stops searching
 //   web:1      searches the web, then       evil:1     tries to open an address
 //              opens a result                          it made up
+//   see:1      can see images, which the others cannot
 //
 // What the fake Strata does depends on the question instead, and on its state, which
 // a test sets.
@@ -18,6 +19,7 @@ import http from 'node:http'
 const MODELS = [
     'ok:1', 'midfail:1', 'fail:1', 'slow:1', 'level:1', 'plain:1',
     'empty:1', 'tool:1', 'loop:1', 'cold:1', 'web:1', 'evil:1',
+    'see:1',
 ]
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -35,6 +37,7 @@ const DESCRIPTIONS = {
         capabilities: ['thinking'],
     },
     'plain:1': { capabilities: ['completion'] },
+    'see:1': { parameters: 'num_ctx 32768', capabilities: ['completion', 'vision'] },
 }
 const DEFAULT_DESCRIPTION = {
     parameters: 'num_ctx 32768',
@@ -192,9 +195,15 @@ const strataChat = async (body, res, json, req) => {
     }
     record('STRATA', body)
 
-    const question = body.messages.findLast((m) => m.role === 'user').content
+    const { content } = body.messages.findLast((m) => m.role === 'user')
+    const question = Array.isArray(content) ? content[0].text : content
     if (question.includes('far too long')) {
         const message = 'prompt is too long: 300000 tokens, the limit is 262144'
+        return json({ error: { message, type: 'invalid_request_error' } }, 400)
+    }
+
+    if (strataState === 'no projector' && JSON.stringify(body.messages).includes('image_url')) {
+        const message = 'this model takes images only with --mmproj'
         return json({ error: { message, type: 'invalid_request_error' } }, 400)
     }
 

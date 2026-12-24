@@ -1,4 +1,5 @@
 import { closedSignal } from '../utils/closedSignal.js'
+import { asksAboutImages, withoutImages } from '../utils/history.js'
 import {
     FIRST_DATA_TIMEOUT_MS,
     ProviderError,
@@ -35,6 +36,10 @@ export const isCompatible = (provider) => !!findProfile(provider)
 
 // --- Requests ---
 
+// How Strata refuses an image when it was started without the file that reads them. It
+// does not say so beforehand.
+const needsProjector = (reason) => /--mmproj/.test(reason)
+
 // What the user can do something about, recognised by the server's own wording.
 // Anything else it says stays out of the answer.
 const explainReason = ({ label }, reason) => {
@@ -45,6 +50,9 @@ const explainReason = ({ label }, reason) => {
     if (/prompt is too long|context (size|length|window)/i.test(reason)) {
         return `This chat is too long for the context ${label} was started with. Start a new chat, or attach less.`
     }
+    if (needsProjector(reason)) {
+        return `This model cannot see images, as ${label} runs without a projector (--mmproj). Choose another model, or ask without the image.`
+    }
     if (/out of memory/i.test(reason)) {
         return `${label} ran out of memory. Try again, or use a shorter question.`
     }
@@ -54,6 +62,9 @@ const explainReason = ({ label }, reason) => {
 const explainStatus = ({ label, keyName }, status) => {
     if (status === 401 || status === 403) {
         return `${label} did not accept the API key. Check ${keyName} in server/.env and restart the backend.`
+    }
+    if (status === 413) {
+        return `This question is too large for ${label}. Attach fewer images, or raise the largest request it accepts (--max-body).`
     }
     if (status === 429 || status === 503) {
         return `${label} is busy or still loading a model. Try again in a moment.`
@@ -78,9 +89,11 @@ const request = async (profile, path, body, signal) => {
 
     if (!response.ok) {
         const reason = await response.text().catch(() => '')
-        throw new ProviderError(
+        const error = new ProviderError(
             explainReason(profile, reason) ?? explainStatus(profile, response.status),
         )
+        error.imagesUnsupported = response.status === 400 && needsProjector(reason)
+        throw error
     }
 
     return response
@@ -438,11 +451,37 @@ const partsReader = (profile) =>
         }
     }
 
+const toCompatibleMessage = ({ images, ...message }) =>
+    images
+        ? {
+              ...message,
+              content: [
+                  { type: 'text', text: message.content },
+                  ...images.map((url) => ({ type: 'image_url', image_url: { url } })),
+              ],
+          }
+        : message
+
 export const streamCompatible = (
     res,
     { provider, model, messages, maxTokens, think, tools, sampling },
 ) => {
     const profile = findProfile(provider)
+    const send = (list, signal) =>
+        ask(
+            profile,
+            {
+                model,
+                messages: list,
+                think,
+                tools,
+                maxTokens,
+                ...sampling,
+                stream: true,
+                stream_options: { include_usage: true },
+            },
+            signal,
+        )
 
     return streamAnswer(res, {
         label: profile.label,
@@ -451,21 +490,16 @@ export const streamCompatible = (
         outputLimit: maxTokens,
         think,
         useTools: !!tools,
-        open: (signal) =>
-            ask(
-                profile,
-                {
-                    model,
-                    messages,
-                    think,
-                    tools,
-                    maxTokens,
-                    ...sampling,
-                    stream: true,
-                    stream_options: { include_usage: true },
-                },
-                signal,
-            ),
+        open: async (signal) => {
+            try {
+                return await send(messages.map(toCompatibleMessage), signal)
+            } catch (err) {
+                // Images from earlier in the chat must not stop a question that is
+                // about something else.
+                if (!err.imagesUnsupported || asksAboutImages(messages)) throw err
+                return send(messages.map(withoutImages), signal)
+            }
+        },
         readParts: partsReader(profile),
     })
 }

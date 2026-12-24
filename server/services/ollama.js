@@ -1,4 +1,5 @@
 import { closedSignal } from '../utils/closedSignal.js'
+import { asksAboutImages, withoutImages } from '../utils/history.js'
 import {
     FIRST_DATA_TIMEOUT_MS,
     ProviderError,
@@ -444,6 +445,42 @@ async function* readParts(body) {
     }
 }
 
+// --- Images ---
+
+// Ollama wants the bytes alone, without what they are.
+const toOllamaMessage = ({ images, ...message }) =>
+    images ? { ...message, images: images.map((url) => url.slice(url.indexOf(',') + 1)) } : message
+
+// Asked only when there are images. A server too old to say gets them, and its own error
+// is shown if it cannot use them.
+const canSeeImages = async (provider, model, signal) => {
+    try {
+        const response = await request(
+            provider,
+            'show',
+            { model },
+            AbortSignal.any([signal, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS)]),
+        )
+        const { capabilities } = await response.json()
+
+        return !Array.isArray(capabilities) || capabilities.includes('vision')
+    } catch {
+        return true
+    }
+}
+
+// The messages as the model can take them. Images from earlier in the chat are left out
+// for one that cannot see, but a question about an image needs one that can.
+const fitImages = async (provider, model, messages, signal) => {
+    if (!messages.some((m) => m.images)) return (list) => list
+    if (await canSeeImages(provider, model, signal)) return (list) => list.map(toOllamaMessage)
+    if (!asksAboutImages(messages)) return (list) => list.map(withoutImages)
+
+    throw new ProviderError(
+        'This model cannot see images. Choose one that can, or ask without the image.',
+    )
+}
+
 // `think` left undefined is dropped from the request, so the model decides. A
 // model that cannot call tools gets `messagesWithoutTools` instead, or an error if
 // that is null because the turn depends on them.
@@ -454,11 +491,17 @@ export const streamOllama = (
     const logName = `Ollama:${provider}`
 
     const open = async (signal) => {
-        const ask = (extra) =>
-            request(provider, 'chat', { model, stream: true, think, options, ...extra }, signal)
+        const fit = await fitImages(provider, model, messages, signal)
+        const ask = (list, tools) =>
+            request(
+                provider,
+                'chat',
+                { model, stream: true, think, options, messages: fit(list), tools },
+                signal,
+            )
 
         try {
-            return await ask({ messages, tools })
+            return await ask(messages, tools)
         } catch (err) {
             // Ollama checks this before it loads anything, so asking again is
             // cheap, and saves inspecting every model beforehand.
@@ -471,7 +514,7 @@ export const streamOllama = (
             }
 
             console.info(`[${logName}] ${model} cannot call tools, continuing without`)
-            return ask({ messages: messagesWithoutTools })
+            return ask(messagesWithoutTools)
         }
     }
 

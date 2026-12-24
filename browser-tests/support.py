@@ -229,7 +229,7 @@ RATES = 'Alpha rate is five. ' + 'word ' * 700 + '\n\nBeta rate is six. ' + 'oth
 
 def add_document(chat, text=RATES, name='rates.txt', mime_type='text/plain'):
     content = text if isinstance(text, bytes) else text.encode()
-    chat.page.locator('input[type=file][multiple]').set_input_files(
+    chat.page.locator('input[type=file][multiple]:not([accept^=image])').set_input_files(
         {'name': name, 'mimeType': mime_type, 'buffer': content}
     )
     chat.page.locator('#docStatus', has_text='1/1 embedded').wait_for()

@@ -243,7 +243,7 @@ def test_file_cannot_be_removed_while_files_are_indexed(open_chat):
     fake_embeddings(chat)
     add_document(chat)
     held = hold_embeddings(chat)
-    chat.page.locator('input[type=file][multiple]').set_input_files(
+    chat.page.locator('input[type=file][multiple]:not([accept^=image])').set_input_files(
         {'name': 'rates.txt', 'mimeType': 'text/plain', 'buffer': RATES.encode()}
     )
     chat.page.locator('#statusText', has_text='Embedding rates.txt').wait_for()
