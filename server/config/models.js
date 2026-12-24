@@ -211,11 +211,17 @@ export const TITLE_MODEL = 'gpt-5.4-nano'
 // very long contexts. This caps only what is SENT; storage keeps everything.
 export const HISTORY_TOKEN_CAP = 100000
 
-// Registry order is authoring order, not display order; sort explicitly.
+// A key starts with the version, as in "5.4-mini".
+const versionOf = (key) => {
+    const [major, minor = 0] = key.split('-')[0].split('.').map(Number)
+    return major * 1000 + minor
+}
+
+// The newest version first, and the models of one version by their `order`.
 export const modelsInOrder = () =>
     Object.entries(MODELS)
         .map(([key, model]) => ({ key, ...model }))
-        .sort((a, b) => a.order - b.order)
+        .sort((a, b) => versionOf(b.key) - versionOf(a.key) || a.order - b.order)
 
 export const getModel = (key) => MODELS[key] || MODELS[DEFAULT_MODEL_KEY]
 
