@@ -139,6 +139,19 @@ export const updateConversation = (id, change) =>
         return next
     })
 
+// The ids of all images or attached files, without reading them.
+export const getIds = (storeName) =>
+    withStore(storeName, 'readonly', (store) => requestToPromise(store.getAllKeys()))
+
+// Stores a record unless there is one with its id. Resolves with whether it did.
+export const addMissing = (storeName, id, record) =>
+    withStore(storeName, 'readwrite', async (store) => {
+        if ((await requestToPromise(store.getKey(id))) !== undefined) return false
+
+        await requestToPromise(store.put(record))
+        return true
+    })
+
 export const deleteConversationFromDB = (id) =>
     withStore(CONVERSATION_STORE, 'readwrite', (store) => requestToPromise(store.delete(id)))
 

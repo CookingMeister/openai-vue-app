@@ -23,6 +23,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
   - [File context](#file-context)
   - [Document search](#document-search)
   - [Web search with local models](#web-search-with-local-models)
+  - [Backup and restore](#backup-and-restore)
 - [Scripts](#scripts)
 - [Dependency maintenance](#dependency-maintenance)
 - [Layout](#layout)
@@ -90,6 +91,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 
 - Saved to IndexedDB as a message tree and listed in the sidebar; titles are generated automatically from the first exchange on the selected path
 - Export a chat as a Markdown file from its menu in the sidebar or the button at the top right: the branch on screen, with the model and the sources of each answer. Pictures are named, not included
+- Backup and restore, from the sidebar: saves all chats with their images and attached files, and your personas, to one file, and adds such a file to what is in this browser or another one (see [Backup and restore](#backup-and-restore))
 - Rename, delete, and switch between them without a round trip
 - A question is saved when it is sent, and its answer every few seconds while it is written, so closing the page loses little. An answer that was cut short that way says so and can be regenerated
 - The same chat can be open in several tabs. Each shows what the others add once an answer is finished, and questions asked at the same time become versions beside each other
@@ -225,6 +227,19 @@ Pick **Web Search** from the **+** menu. It is off until you do, and switches of
 - **Context.** Results and pages are cut to what fits. With a 4,096-token context there is no room, and the app answers without searching and tells you so.
 - **Safety.** Web pages can contain text meant to mislead a model. It can therefore only open pages that a search returned or that you linked yourself, never an address it made up, and never one on your own network. Pages are fetched by Exa, not by this server. Pictures in answers are shown as links, so that nothing loads by itself.
 
+### Backup and restore
+
+A backup is one compressed file. It is not encrypted, so anyone who has it can read the chats. It leaves out files added for embeddings, which have to be added again, and settings such as the model and its budgets. API keys are not in it, as they never reach the browser.
+
+Restoring adds to what is there and replaces nothing, so it can be repeated, and backups of two browsers can be brought together:
+
+- A chat that is not there is added. One that is there keeps its title and persona, and gets the messages it does not have as versions beside its own.
+- Chats and messages that were deleted since the backup come back.
+- A persona that is there stays as it is.
+- An attached file comes back with its chat only, not to a chat that is there.
+
+The whole file is checked before anything changes. If the browser runs out of room halfway, what was restored stays, and restoring again continues from there.
+
 ## Scripts
 
 | Where | Command | Does |
@@ -326,7 +341,7 @@ RAG defaults (chunk size, overlap, top-k, similarity floor, token budget) are in
 
 Conversations, attached files, generated images and document embeddings all live in your browser's IndexedDB (`PLBChatDB` and `embeddingsDB`), and personas in its `localStorage`. There is no database on the server and no user accounts. The server holds the API keys, forwards requests, and stores nothing.
 
-Chat history, with the images in it, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Requests to make or change an image go to OpenAI. With Web Search on, a local model's search terms and the addresses of the pages it opens go to Exa; the model writes those terms from your messages. Embedding happens on the machine running the server, but the passages that match a question, and the names of the files searched, go to the provider answering it. Clearing site data deletes the local history irreversibly. The app asks the browser not to clear it by itself when disk space runs low, which the browser can refuse, and which is not possible over plain HTTP from another machine.
+Chat history, with the images in it, attached text and title prompts go to the selected provider. Switching providers mid-conversation can therefore share earlier turns with the new provider. Requests to make or change an image go to OpenAI. With Web Search on, a local model's search terms and the addresses of the pages it opens go to Exa; the model writes those terms from your messages. Embedding happens on the machine running the server, but the passages that match a question, and the names of the files searched, go to the provider answering it. Clearing site data deletes the local history, and only a [backup](#backup-and-restore) can bring it back. The app asks the browser not to clear it by itself when disk space runs low, which the browser can refuse, and which is not possible over plain HTTP from another machine.
 
 ## Notes and limits
 
@@ -342,24 +357,23 @@ Planned, in rough order of priority. None of it is built yet.
 
 ### Next
 
-1. **Backup and restore**: save all chats and personas to a file and load them back. They exist only in one browser, so clearing its data loses them.
-2. **Basalt**: one more provider, next to Ollama and Strata.
+1. **Basalt**: one more provider, next to Ollama and Strata.
 
 ### Everyday use
 
-3. **Continue a cut-off answer**: pick up where a reply stopped at the output limit, instead of regenerating it.
-4. **Chat search and folders**: search first, then folders to group chats.
+2. **Continue a cut-off answer**: pick up where a reply stopped at the output limit, instead of regenerating it.
+3. **Chat search and folders**: search first, then folders to group chats.
 
 ### Working with models
 
-5. **What was sent**: show the exact system prompt, history and settings behind an answer.
-6. **Side-by-side answers**: put one question to two models and compare. Two models on the same local server may have to take turns.
+4. **What was sent**: show the exact system prompt, history and settings behind an answer.
+5. **Side-by-side answers**: put one question to two models and compare. Two models on the same local server may have to take turns.
 
 ### Display
 
-7. **Copy table button**: like the one on code blocks.
-8. **Mermaid diagrams**: draw diagrams that a model writes as text. Needs a library.
-9. **LaTeX maths**: draw formulas, with KaTeX for instance. Needs a library, and the rule that tells models not to use LaTeX has to go.
+6. **Copy table button**: like the one on code blocks.
+7. **Mermaid diagrams**: draw diagrams that a model writes as text. Needs a library.
+8. **LaTeX maths**: draw formulas, with KaTeX for instance. Needs a library, and the rule that tells models not to use LaTeX has to go.
 
 ## License
 

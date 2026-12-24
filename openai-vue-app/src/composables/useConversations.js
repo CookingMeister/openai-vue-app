@@ -96,7 +96,7 @@ export const watchOtherTabs = (onChange) => {
     }
 }
 
-const tellOtherTabs = (id) => otherTabs?.postMessage(id)
+export const tellOtherTabs = (id) => otherTabs?.postMessage(id)
 
 export const useConversations = () => {
     const loadError = ref(null)

@@ -18,6 +18,16 @@ export const base64ToBlob = (b64, mime = IMAGE_MIME) => {
     return new Blob([bytes], { type: mime })
 }
 
+export const blobToBase64 = async (blob) => {
+    const bytes = new Uint8Array(await blob.arrayBuffer())
+    let binary = ''
+    // In pieces, as a call takes only so many arguments.
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+    }
+    return btoa(binary)
+}
+
 // Turn a prompt (or any other text) into something Windows will accept as a
 // file name.
 export const toFileName = (name, ext, fallback) => {
