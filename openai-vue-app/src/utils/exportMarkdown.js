@@ -30,6 +30,8 @@ const describeMessage = (msg) => {
     const model = msg.stats?.model
     const parts = [isUser ? '## You' : `## Assistant${model ? ` (${model})` : ''}`]
 
+    for (const image of msg.images || []) parts.push(`*[Image: ${escapeLabel(image.name)}]*`)
+
     // The picture itself is not text. A failed one has only its error.
     if (msg.image?.id) parts.push(`*[Image: ${escapeLabel(msg.image.prompt || 'untitled')}]*`)
     else if (msg.content?.trim()) {

@@ -172,6 +172,18 @@ const splitTail = (input) => {
     return { history, tail }
 }
 
+// The Responses API takes images as parts of the message.
+const toResponsesMessage = ({ images, ...message }) =>
+    images
+        ? {
+              ...message,
+              content: [
+                  { type: 'input_text', text: message.content },
+                  ...images.map((url) => ({ type: 'input_image', image_url: url, detail: 'auto' })),
+              ],
+          }
+        : message
+
 // Assembles the final input: system prompt, history, then the retrieved
 // context, then the user's current message.
 //
@@ -184,7 +196,7 @@ const splitTail = (input) => {
 // The client sends the text of a persona, never a system message, so there is exactly
 // one, it is always first, and it always has the app's own rules.
 const buildInput = (input, context, systemPrompt) => {
-    const { history, tail } = splitTail(input)
+    const { history, tail } = splitTail(input.map(toResponsesMessage))
 
     return [
         { role: 'system', content: systemPrompt },
@@ -214,7 +226,7 @@ const buildLocalMessages = (input, context, systemPrompt) => {
     return [
         { role: 'system', content: system },
         ...history,
-        ...(content ? [{ role: 'user', content }] : []),
+        ...(content ? [{ ...tail, role: 'user', content }] : []),
     ]
 }
 
@@ -468,6 +480,8 @@ const streamChatCompletion = async (req, res) => {
             },
             responseType: 'stream',
             signal: controller.signal,
+            // Images are far larger than text.
+            maxBodyLength: Infinity,
             // Read errors ourselves instead of letting axios throw on a stream
             // we cannot inspect.
             validateStatus: () => true,

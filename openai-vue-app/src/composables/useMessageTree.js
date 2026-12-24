@@ -228,6 +228,9 @@ export const serializeTree = () => ({
         // Until a picture arrives, its text only names the wait.
         content: node.pending ? '' : node.content,
         timestamp: node.timestamp,
+        ...(node.images?.length
+            ? { images: node.images.map(({ id, name, width, height }) => ({ id, name, width, height })) }
+            : {}),
         ...(node.stats ? { stats: node.stats } : {}),
         // Without them an answer's [1] would point at nothing after a reload.
         ...(node.citations?.length ? { citations: node.citations.map((c) => ({ ...c })) } : {}),

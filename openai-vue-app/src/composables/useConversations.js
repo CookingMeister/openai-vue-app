@@ -144,9 +144,7 @@ export const useConversations = () => {
     // They are kept: see mergeTrees(), which `heldIds` is for. Other tabs are not told
     // of a save that is `underway`, with its answer still being written.
     const saveConversation = async (tree, { personaId, heldIds = new Set(), underway = false } = {}) => {
-        if (!currentConversationId.value) {
-            currentConversationId.value = Date.now().toString()
-        }
+        giveConversationId()
 
         const existing = conversations.value.find((c) => c.id === currentConversationId.value)
         const now = Date.now()
@@ -230,6 +228,12 @@ export const useConversations = () => {
         }
 
         tellOtherTabs(id)
+    }
+
+    // What belongs to a new conversation, such as an image, is stored under its id, which
+    // it otherwise gets only when it is saved.
+    const giveConversationId = () => {
+        currentConversationId.value ??= Date.now().toString()
     }
 
     const startNewConversation = () => {
@@ -340,6 +344,7 @@ export const useConversations = () => {
         renameConversation,
         setConversationPersona,
         removeConversation,
+        giveConversationId,
         startNewConversation,
         persistImage,
         getImageBlob,
