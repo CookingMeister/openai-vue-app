@@ -17,49 +17,22 @@
                     </button>
                     <span class="sidebar-title-text">New Chat</span>
                 </div>
+
+                <div v-if="sidebarOpen" class="chat-search" role="search">
+                    <i class="bi bi-search" aria-hidden="true"></i>
+                    <input ref="searchInput" v-model="chatSearch" type="search" placeholder="Search chats"
+                        aria-label="Search chats" aria-keyshortcuts="Control+K Meta+K" autocomplete="off"
+                        @keydown.enter.prevent="onSearchEnter" @keydown.esc="chatSearch = ''" />
+                </div>
+                <button v-else class="btn btn-outline-secondary sidebar-settings-btn" type="button"
+                    aria-label="Search chats" v-bs-tooltip="'Search chats (Ctrl+K)'" @click="focusSearch">
+                    <i class="bi bi-search" aria-hidden="true"></i>
+                </button>
             </div>
 
             <div class="sidebar-scroll-area">
-                <div class="sidebar-chats-title">
-                    <i class="bi bi-chat-left-text sidebar-title-icon"></i>
-                    <span class="sidebar-title-text">Chats</span>
-                </div>
-
-                <div class="sidebar-list">
-                    <p v-if="!conversations.length" class="conversation-empty mb-0">No saved chats yet.</p>
-
-                    <div v-for="conv in conversations" :key="conv.id"
-                        :class="['conversation-item', conv.id === currentConversationId ? 'active' : '']">
-                        <button class="conversation-main" type="button" @click="onOpenConversation(conv.id)">
-                            <span class="conversation-title">{{ conv.title }}</span>
-                        </button>
-                        <div class="conversation-menu-wrap dropdown">
-                            <button class="conversation-menu-btn" type="button" data-bs-toggle="dropdown"
-                                data-bs-auto-close="true" aria-expanded="false"
-                                :aria-label="`Actions for ${conv.title}`">
-                                <i class="bi bi-three-dots" aria-hidden="true"></i>
-                            </button>
-                            <ul class="dropdown-menu dropdown-menu-end shadow">
-                                <li>
-                                    <button class="dropdown-item" type="button" @click="onRenameConversation(conv)">
-                                        <i class="bi bi-pencil me-2"></i>Rename
-                                    </button>
-                                </li>
-                                <li>
-                                    <button class="dropdown-item" type="button" @click="onExportConversation(conv)">
-                                        <i class="bi bi-filetype-md me-2"></i>Export as Markdown
-                                    </button>
-                                </li>
-                                <li>
-                                    <button class="dropdown-item dropdown-item-danger" type="button"
-                                        @click="onDeleteConversation(conv)">
-                                        <i class="bi bi-trash me-2"></i>Delete
-                                    </button>
-                                </li>
-                            </ul>
-                        </div>
-                    </div>
-                </div>
+                <ChatList ref="chatList" :query="searchedFor" @open="onOpenConversation" @rename="onRenameConversation"
+                    @export="onExportConversation" @delete="onDeleteConversation" />
             </div>
 
             <div class="sidebar-bottom">
@@ -285,8 +258,8 @@
             <div class="chat-wrapper flex-fill">
                 <div ref="chatContainer" id="chatContainer" class="chat-container flex-fill p-3"
                     @scroll.passive="onChatScroll">
-                    <div v-for="(msg, idx) in messages" :key="msg.id"
-                        :class="['d-flex', 'align-items-start', 'gap-3', 'mb-4', 'message-fade-in', msg.role === 'user' ? 'flex-row-reverse' : '']">
+                    <div v-for="(msg, idx) in messages" :key="msg.id" :data-message="msg.id"
+                        :class="['d-flex', 'align-items-start', 'gap-3', 'mb-4', 'message-fade-in', msg.role === 'user' ? 'flex-row-reverse' : '', foundMessageId === msg.id ? 'is-found' : '']">
                         <div :class="['chat-avatar', 'flex-shrink-0', msg.role === 'user' ? 'bg-secondary' : '']">
                             <svg v-if="msg.role === 'user'" xmlns="http://www.w3.org/2000/svg" width="18" height="18"
                                 viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
@@ -947,6 +920,7 @@ import { vBsTooltip } from '@/directives/vBsTooltip.js'
 import BaseModal from '@/components/BaseModal.vue'
 import ProviderIcon from '@/components/ProviderIcon.vue'
 import ConnectionSettings from '@/components/ConnectionSettings.vue'
+import ChatList from '@/components/ChatList.vue'
 import PersonaSettings from '@/components/PersonaSettings.vue'
 import BackupSettings from '@/components/BackupSettings.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
@@ -1223,6 +1197,45 @@ const toggleSidebar = () => {
 const uncoverChat = () => {
     if (!wideScreen.matches) sidebarOpen.value = false
 }
+
+// --- Searching the chats ---
+
+const chatList = ref(null)
+const searchInput = ref(null)
+const chatSearch = ref('')
+// What the list shows, a moment behind the typing.
+const searchedFor = ref('')
+const SEARCH_DELAY_MS = 150
+let searchTimer = null
+
+watch(chatSearch, (text) => {
+    clearTimeout(searchTimer)
+    // Back to the whole list at once.
+    if (!text.trim()) searchedFor.value = ''
+    else searchTimer = setTimeout(() => { searchedFor.value = text }, SEARCH_DELAY_MS)
+})
+
+const focusSearch = async () => {
+    if (!sidebarOpen.value) toggleSidebar()
+    await nextTick()
+    searchInput.value?.select()
+}
+
+const onSearchEnter = async () => {
+    clearTimeout(searchTimer)
+    searchedFor.value = chatSearch.value
+    await nextTick()
+    chatList.value?.openFirst()
+}
+
+const onShortcut = (event) => {
+    if (event.key.toLowerCase() !== 'k' || !(event.ctrlKey || event.metaKey)) return
+    if (event.shiftKey || event.altKey) return
+    // The browser would go to its address bar.
+    event.preventDefault()
+    if (!document.querySelector('.modal.show')) focusSearch()
+}
+
 const editingMessageId = ref(null)
 const editDraft = ref('')
 
@@ -1494,6 +1507,7 @@ onMounted(async () => {
     addWelcomeMessage()
     autoResize()
     document.addEventListener('shown.bs.dropdown', onModelMenuShown)
+    document.addEventListener('keydown', onShortcut)
     stopWatchingTabs = watchOtherTabs(catchUp)
 
     try {
@@ -1571,6 +1585,8 @@ watch(showContextDetail, (open) => {
 
 onBeforeUnmount(() => {
     stopWatchingTabs?.()
+    document.removeEventListener('keydown', onShortcut)
+    clearTimeout(searchTimer)
     document.removeEventListener('shown.bs.dropdown', onModelMenuShown)
     document.removeEventListener('click', onDocumentClickForPopover, true)
     document.removeEventListener('click', onDocumentClickForStats, true)
@@ -2957,7 +2973,9 @@ const MISSING_IMAGE_HTML =
 // A record that holds a flat message list is read back by hydrateTree as a
 // single unbranched trunk, so it opens unchanged and can be branched from that
 // point on.
-async function onOpenConversation(id) {
+//
+// With a `messageId`, the chat opens at that message, on the branch it is on.
+async function onOpenConversation(id, messageId = null) {
     if (refuseWhileBusy()) return
 
     // Read before anything changes, so a question can never go out without it.
@@ -2983,12 +3001,30 @@ async function onOpenConversation(id) {
     openStatsFor.value = null
     cancelEditPrompt()
 
-    if (!(await showStoredMessages(conv))) return
+    // Ahead of the messages, or the chat would go to its end when they appear.
+    isFollowing.value = messageId === null
+    if (!(await showStoredMessages(conv, messageId))) return
 
     uncoverChat()
     status.value = 'Conversation loaded'
     await nextTick()
-    scrollToBottom()
+    if (messageId === null || !showFoundMessage(messageId)) scrollToBottom()
+}
+
+// The message a search led to, which stands out for a moment.
+const foundMessageId = ref(null)
+const FOUND_MS = 2000
+let foundTimer = null
+
+function showFoundMessage(id) {
+    const element = chatContainer.value?.querySelector(`[data-message="${CSS.escape(id)}"]`)
+    if (!element) return false
+
+    element.scrollIntoView({ block: 'start' })
+    foundMessageId.value = getNode(id).id
+    clearTimeout(foundTimer)
+    foundTimer = setTimeout(() => { foundMessageId.value = null }, FOUND_MS)
+    return true
 }
 
 // Resolves with false if another chat was opened before it was done.
@@ -3096,6 +3132,7 @@ function onNewChat() {
     lastResolvedRagTokens.value = 0
     addWelcomeMessage()
     input.value = ''
+    chatSearch.value = ''
     takeImages()
     status.value = 'Ready'
     uncoverChat()
@@ -3403,6 +3440,21 @@ main .chat-wrapper {
 /*************************************************************
     Message Appearance & Animation
     **************************************************************/
+/* Where a search led to. */
+[data-message] {
+    scroll-margin-top: 16px;
+}
+
+.message-bubble {
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+    transition: outline-color 0.6s ease;
+}
+
+.is-found .message-bubble {
+    outline-color: var(--bg-bot);
+}
+
 .message-fade-in {
     animation: fadeIn 0.3s ease-in;
 }
@@ -3532,22 +3584,43 @@ main .chat-wrapper {
     flex-direction: column;
 }
 
-.sidebar-chats-title {
-    flex: 0 0 auto;
-    height: var(--control-size);
-    margin: 6px 6px 0;
-    padding: 0 10px;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    border-radius: var(--radius-md);
-    color: var(--text-primary);
-    white-space: nowrap;
+.chat-search {
+    position: relative;
+    width: 100%;
+    padding: 0 2px;
 }
 
-.sidebar-title-icon {
-    flex: 0 0 auto;
-    font-size: 1rem;
+.chat-search .bi {
+    position: absolute;
+    top: 50%;
+    left: 12px;
+    transform: translateY(-50%);
+    color: var(--text-muted);
+    font-size: 0.875rem;
+    pointer-events: none;
+}
+
+.chat-search input {
+    width: 100%;
+    height: var(--control-size);
+    padding: 0 8px 0 34px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-size: 0.85rem;
+    /* Its own button to clear the text is dark otherwise. */
+    color-scheme: dark;
+}
+
+.chat-search input::placeholder {
+    color: var(--text-placeholder);
+}
+
+.chat-search input:focus-visible {
+    border-color: var(--bg-bot);
+    outline: none;
+    box-shadow: 0 0 0 0.2rem rgba(99, 102, 241, 0.25);
 }
 
 .sidebar-list {

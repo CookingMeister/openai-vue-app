@@ -90,6 +90,7 @@ Vue 3 single-page app in front, small Express proxy behind. The browser never ta
 ### Conversations
 
 - Saved to IndexedDB as a message tree and listed in the sidebar; titles are generated automatically from the first exchange on the selected path
+- Listed by when they were last used. The search above the list, or Ctrl+K, finds the chats that have all the words you type in their title or in one message, on any branch, and opens them at that message
 - Export a chat as a Markdown file from its menu in the sidebar or the button at the top right: the branch on screen, with the model and the sources of each answer. Pictures are named, not included
 - Backup and restore, from the sidebar: saves all chats with their images and attached files, and your personas, to one file, and adds such a file to what is in this browser or another one (see [Backup and restore](#backup-and-restore))
 - Rename, delete, and switch between them without a round trip
@@ -362,7 +363,7 @@ Planned, in rough order of priority. None of it is built yet.
 ### Everyday use
 
 2. **Continue a cut-off answer**: pick up where a reply stopped at the output limit, instead of regenerating it.
-3. **Chat search and folders**: search first, then folders to group chats.
+3. **Folders**: to group chats.
 
 ### Working with models
 
