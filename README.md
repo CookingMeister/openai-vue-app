@@ -45,7 +45,7 @@ The front end is a Vue 3 single-page app. Behind it sits a small Express server 
 
 ### Chat
 
-- Answers appear as they are written, with Markdown, highlighted code and a copy button on each code block. You can scroll up and read while the rest arrives.
+- Answers appear as they are written, with Markdown and highlighted code. Code blocks and tables have a copy button, and a copied table can be pasted into Word or a spreadsheet. You can scroll up and read while the rest arrives.
 - OpenAI models from GPT-5.1 to GPT-6.3 Astra. The app remembers the reasoning effort you pick for each one.
 - Web search when you switch it on. OpenAI models use OpenAI's search, and local models use [Exa](https://exa.ai). Answers link to the pages they cite.
 - Up to six images with a question. Paste them, drop them on the app or pick them from the **+** menu. The model has to be able to see images, see [Images in questions](#images-in-questions).
@@ -400,9 +400,8 @@ Nothing here is built yet. It's roughly in order of priority.
 2. **Folders** for chats.
 3. **Show what was sent**: the exact instructions, history and settings behind an answer.
 4. **Compare two models** on the same question. On one local server they may have to take turns.
-5. **A copy button for tables**, like the one on code blocks.
-6. **Mermaid diagrams**.
-7. **LaTeX formulas**. The app currently tells models not to use them.
+5. **Mermaid diagrams**.
+6. **LaTeX formulas**. The app currently tells models not to use them.
 
 ## License
 

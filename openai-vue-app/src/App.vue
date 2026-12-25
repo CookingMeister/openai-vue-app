@@ -916,7 +916,7 @@ import { ref, shallowRef, reactive, computed, onMounted, onBeforeUnmount, watch,
 import { finalizeMarkdown, escapeHtml } from '@/utils/markdown.js'
 import { highlightElement } from '@/utils/prism.js'
 import { renderStreamingMarkdown, resetStreamingRender } from '@/utils/streamingMarkdown.js'
-import { messageCopyText, writeClipboard } from '@/utils/clipboard.js'
+import { messageCopyText, writeClipboard, writeTable } from '@/utils/clipboard.js'
 import { combineStats, createImageStats, statsRows } from '@/utils/responseStats.js'
 import { base64ToBlob, toFileName, clickDownloadLink, IMAGE_FORMAT, IMAGE_MIME } from '@/utils/image.js'
 import { conversationToMarkdown } from '@/utils/exportMarkdown.js'
@@ -1291,8 +1291,8 @@ const estimatorRatio = reactive({})
 const getEstimatorRatio = () => estimatorRatio[activeModel.value?.id] || 1
 
 const vCodeEnhance = {
-    mounted(el) { enhanceCodeBlocks(el) },
-    updated(el) { enhanceCodeBlocks(el) },
+    mounted(el) { enhanceBlocks(el) },
+    updated(el) { enhanceBlocks(el) },
 }
 
 // The streaming renderer owns its element's children, so this element carries
@@ -1308,7 +1308,7 @@ const paintStream = (el, text, { force = false } = {}) => {
     if (!force && now - (lastStreamRender.get(el) || 0) < STREAM_RENDER_INTERVAL_MS) return
 
     lastStreamRender.set(el, now)
-    enhanceCodeBlocks(el, renderStreamingMarkdown(el, text ?? ''))
+    enhanceBlocks(el, renderStreamingMarkdown(el, text ?? ''))
 }
 
 const vStreamMarkdown = {
@@ -2533,9 +2533,9 @@ async function onSelectBranch(msg, delta) {
     scrollToBottom()
 }
 
-const copyToClipboard = async (text, label = 'Copied') => {
+const copyToClipboard = async (content, label = 'Copied', write = writeClipboard) => {
     try {
-        await writeClipboard(text)
+        await write(content)
         showToast(label, { type: 'success', delay: 1500 })
         return true
     } catch (err) {
@@ -3354,6 +3354,43 @@ const toggleStats = (msg, trigger) => {
 // --- Code Block Enhancement (Prism + Copy) ---
 // Blocks inside `growing`, the nodes a stream is still writing, get their frame but
 // no colours yet: highlighting replaces the text node the stream appends to.
+function enhanceBlocks(el, growing = []) {
+    enhanceCodeBlocks(el, growing)
+    addTableButtons(el, growing)
+}
+
+// `copy` resolves with whether it worked.
+function createCopyButton(label, copy) {
+    const copyIcon = '<i class="bi bi-copy px-1"></i>'
+    const copiedIcon = '<i class="bi bi-check2 px-1"></i>'
+
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'btn btn-sm btn-outline-secondary copy-btn'
+    btn.setAttribute('aria-label', label)
+    btn.innerHTML = copyIcon
+    btn.addEventListener('click', async () => {
+        if (await copy()) {
+            btn.innerHTML = copiedIcon
+            setTimeout(() => { btn.innerHTML = copyIcon }, COPY_FEEDBACK_MS)
+        }
+    })
+    return btn
+}
+
+// Not on a table that is still being written, which is drawn anew each time.
+function addTableButtons(el, growing) {
+    el?.querySelectorAll('.table-block:not(:has(> .copy-btn))').forEach((block) => {
+        if (growing.some((node) => node.contains(block))) return
+
+        block.append(
+            createCopyButton('Copy table', () =>
+                copyToClipboard(block.querySelector('table'), 'Table copied', writeTable),
+            ),
+        )
+    })
+}
+
 function enhanceCodeBlocks(el, growing = []) {
     if (!el) return
     el.querySelectorAll('pre code').forEach((codeEl) => {
@@ -3376,20 +3413,9 @@ function enhanceCodeBlocks(el, growing = []) {
         label.className = 'code-lang-label small'
         label.textContent = langName
 
-        const copyIcon = '<i class="bi bi-copy px-1"></i>'
-        const copiedIcon = '<i class="bi bi-check2 px-1"></i>'
-
-        const btn = document.createElement('button')
-        btn.type = 'button'
-        btn.className = 'btn btn-sm btn-outline-secondary copy-btn'
-        btn.setAttribute('aria-label', 'Copy code')
-        btn.innerHTML = copyIcon
-        btn.addEventListener('click', async () => {
-            if (await copyToClipboard(codeEl.textContent, 'Code copied')) {
-                btn.innerHTML = copiedIcon
-                setTimeout(() => { btn.innerHTML = copyIcon }, COPY_FEEDBACK_MS)
-            }
-        })
+        const btn = createCopyButton('Copy code', () =>
+            copyToClipboard(codeEl.textContent, 'Code copied'),
+        )
 
         header.appendChild(label)
         header.appendChild(btn)
@@ -5159,6 +5185,7 @@ a.citation-chip:focus-visible {
 }
 
 .code-block-wrapper:hover .copy-btn,
+.table-block:hover .copy-btn,
 .copy-btn:focus-visible {
     opacity: 1;
 }
@@ -5249,10 +5276,25 @@ pre[class*="language-"] {
 }
 
 /* Tables */
-.message-content .table-scroll {
+.message-content .table-block {
+    position: relative;
     width: fit-content;
     max-width: 100%;
-    margin: 0.75rem 0;
+    /* Room for the button, also while the table is written and has none yet. */
+    margin: 0.75rem 0 2rem;
+}
+
+/* Under the table, as inside it would cover the text of a wide one. */
+.message-content .table-block .copy-btn {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    margin: 0;
+    border-color: transparent;
+    transform-origin: top right;
+}
+
+.message-content .table-scroll {
     overflow-x: auto;
     border: 1px solid var(--border-color);
     border-radius: 0.375rem;

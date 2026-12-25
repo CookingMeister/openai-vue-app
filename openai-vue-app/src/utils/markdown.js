@@ -172,9 +172,10 @@ export const renderer = {
         return escapeHtml(htmlStr)
     },
 
-    // In a box of its own, so that a wide table scrolls instead of leaving the bubble.
+    // In a box of its own, so that a wide table scrolls instead of leaving the bubble. The
+    // outer one holds the copy button, which stays in place while the table scrolls.
     table(token) {
-        return `<div class="table-scroll">${Renderer.prototype.table.call(this, token)}</div>\n`
+        return `<div class="table-block"><div class="table-scroll">${Renderer.prototype.table.call(this, token)}</div></div>\n`
     },
 
     link(href, title, text) {
