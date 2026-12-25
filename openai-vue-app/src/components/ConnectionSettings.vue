@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import BaseModal from '@/components/BaseModal.vue'
 import {
     FALLBACK_CONTEXT,
+    suggestOutput,
     thinkingLabel,
     useModels,
     withDetails,
@@ -12,8 +13,6 @@ import {
 
 // Everything here is a draft. Testing and inspecting read from the server, but
 // the model in use does not change until Save.
-
-const SUGGESTED_MAX_OUTPUT = 16384
 
 const emit = defineEmits(['close'])
 
@@ -56,11 +55,7 @@ const plannedSource = computed(() => {
 })
 
 const suggestedOutput = computed(() =>
-    Math.min(
-        SUGGESTED_MAX_OUTPUT,
-        limits?.maxOutput ?? SUGGESTED_MAX_OUTPUT,
-        Math.floor(budget.value.contextWindow / 4),
-    ),
+    Math.min(limits?.maxOutput ?? Infinity, suggestOutput(budget.value.contextWindow)),
 )
 
 // --- Server checks ---
@@ -130,17 +125,25 @@ watch(
         custom.value = !!saved
         budget.value = saved
             ? { ...saved }
-            : { contextWindow: FALLBACK_CONTEXT, defaultMax: 1024, setContext: false }
+            : { contextWindow: '', defaultMax: '', setContext: false }
     },
     { immediate: true },
 )
 
 // Until a custom budget is switched on, the draft follows the detected context,
-// so ticking the box starts from sensible numbers.
+// so ticking the box starts from sensible numbers. Without a known context there are
+// none: the fields stay empty, as a guess would be saved as a limit.
 watch(
     [profile, model, planned, custom],
     () => {
-        if (custom.value || !limits) return
+        const isFilled = budget.value.contextWindow || budget.value.defaultMax
+        if ((custom.value && isFilled) || !limits) return
+
+        if (plannedSource.value === 'fallback') {
+            budget.value.contextWindow = ''
+            budget.value.defaultMax = ''
+            return
+        }
 
         budget.value.contextWindow = Math.min(
             limits.maxPlanningContext,
@@ -328,6 +331,17 @@ const save = () => {
             </label>
 
             <div v-if="custom && limits" class="mt-2">
+                <div v-if="plannedSource === 'fallback'" class="alert alert-warning small mb-3">
+                    The context of this model is not known yet, so there are no numbers to suggest.
+                    <p class="mt-1 mb-3">
+                        Loading it shows what it gets. A server with room for one model puts it in the place of
+                        the loaded one. You can also enter numbers yourself.
+                    </p>
+                    <button type="button" class="btn btn-sm btn-primary check-btn" :disabled="!model || inspecting"
+                        @click="inspect(true)">
+                        {{ loading ? 'Loading…' : 'Load model' }}
+                    </button>
+                </div>
                 <div class="row g-2">
                     <label class="col">
                         Context window
@@ -338,7 +352,7 @@ const save = () => {
                     <label class="col">
                         Max output
                         <input v-model.number="budget.defaultMax" class="form-control" type="number" required
-                            min="1" :max="Math.min(limits.maxOutput, budget.contextWindow - 1)" />
+                            min="1" :max="Math.min(limits.maxOutput, (budget.contextWindow || Infinity) - 1)" />
                     </label>
                 </div>
                 <div class="form-text">Max output includes thinking and answer tokens.</div>

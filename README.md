@@ -158,6 +158,8 @@ To pick a model, open the model menu, choose a provider and click one of its mod
 
 If it doesn't know the size and your question needs it, the app loads the model first and asks. The maximum a model advertises is shown but never used for this.
 
+The app keeps a quarter of the context free for the answer, up to 16,384 tokens. It only plans with this number. Ollama gets no limit unless you set **Max output** in a custom budget.
+
 A custom budget only tells the app how to plan. To make Ollama use that context size, tick **Request this context size from Ollama**. That can reload the model and use more memory. The server won't ask for more than 32,768 tokens unless you raise `OLLAMA_MAX_CONTEXT`, which can be anything from 4,096 to 1,048,576.
 
 **Thinking.** You set this per model in the model menu. *Default* leaves it to the model. Press **Check options** once to see what the model accepts. Thinking counts towards the output limit, so if answers stop early, raise **Max output** in Connections or turn thinking off. Some models can't stop thinking completely and use their lowest level instead.

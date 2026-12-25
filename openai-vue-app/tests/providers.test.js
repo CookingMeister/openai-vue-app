@@ -233,6 +233,13 @@ test('ejecting a model unloads it and reports what is still loaded', async t => 
     assert.equal(sent.length, count)
 })
 
+test('an answer gets a quarter of the context, within reason', () => {
+    const room = (configuredContext) => withDetails({ key: 'm' }, { configuredContext }).defaultMax
+
+    assert.equal(withDetails({ key: 'm' }).defaultMax, 1024)
+    assert.deepEqual([2048, 32768, 262144].map(room), [512, 8192, 16384])
+})
+
 test('small contexts retain history and short prompts do not inflate the estimate', () => {
     const budget = getHistoryTokenBudget({ contextWindow: 4096, reservedOutput: 1024, systemPromptTokens: 900 })
     assert.ok(budget > 1000)

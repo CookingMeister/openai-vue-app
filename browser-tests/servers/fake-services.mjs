@@ -146,6 +146,7 @@ const chat = async (body, res, json) => {
 
     write({ message: { content: 'complete.' } })
     return finish({
+        done_reason: body.options?.num_predict < 120 ? 'length' : 'stop',
         prompt_eval_count: 1000,
         prompt_eval_cached_count: 800,
         load_duration: 2e9,
