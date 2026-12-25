@@ -12,7 +12,13 @@ const THINKING_STORAGE_PREFIX = 'chatApp.ollamaThinking'
 
 // Planning figures for an Ollama model nothing is known about yet.
 export const FALLBACK_CONTEXT = 4096
-const RESERVED_OUTPUT = 1024
+
+// What an answer should have room for: a quarter of the context, up to this. A model that
+// thinks can need thousands of tokens before it writes a word.
+const MAX_SUGGESTED_OUTPUT = 16384
+
+export const suggestOutput = (contextWindow) =>
+    Math.min(MAX_SUGGESTED_OUTPUT, Math.floor(contextWindow / 4))
 
 const registry = reactive({
     defaultModelKey: null,
@@ -122,7 +128,7 @@ export const withDetails = (model, details) => {
         contextWindow,
         // Whether the context is only the fallback, which can be far too low.
         contextIsGuess: model.runtimeContext == null && details?.configuredContext == null,
-        defaultMax: Math.min(RESERVED_OUTPUT, Math.floor(contextWindow / 2)),
+        defaultMax: suggestOutput(contextWindow),
     }
 }
 

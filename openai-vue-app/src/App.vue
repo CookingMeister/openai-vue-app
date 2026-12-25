@@ -353,17 +353,25 @@
                                         <div v-if="!msg.streaming && (msg.stats?.truncated || msg.retryWithoutThinking || canContinue(msg))"
                                             class="small mt-2" role="status">
                                             <div v-if="msg.stats?.truncated" class="text-warning mb-2">
-                                                The answer stopped at a length limit and may be incomplete.
-                                                <span v-if="msg.stats.outputLimit">
-                                                    Max output: {{ msg.stats.outputLimit.toLocaleString() }} tokens.
-                                                </span>
+                                                <!-- The app sends a local model no limit but the user's own. -->
+                                                <template v-if="msg.stats.outputLimit && canAdjustBudget(msg)">
+                                                    The answer stopped at
+                                                    {{ msg.stats.outputLimit.toLocaleString() }} tokens, the limit in your
+                                                    custom token budget for this model. It may be incomplete.
+                                                </template>
+                                                <template v-else>
+                                                    The answer stopped at a length limit and may be incomplete.
+                                                    <template v-if="msg.stats.outputLimit">
+                                                        Max output: {{ msg.stats.outputLimit.toLocaleString() }} tokens.
+                                                    </template>
+                                                </template>
                                             </div>
                                             <button v-if="canContinue(msg)" type="button"
                                                 class="btn btn-sm btn-outline-secondary me-2" :disabled="busy"
                                                 @click="onContinueAnswer(msg)">
                                                 Continue
                                             </button>
-                                            <button v-if="isLocal && (msg.stats?.model || msg.failedModel) === activeModel?.id"
+                                            <button v-if="canAdjustBudget(msg)"
                                                 type="button" class="btn btn-sm btn-outline-secondary"
                                                 :disabled="busy || discovering" @click="showConnections = true">
                                                 Adjust token budget
@@ -2582,6 +2590,10 @@ async function onRetryMessage(botMsg, { think } = {}) {
     scrollToBottom()
     await runTurn({ prompt: userMsg.content, botMsg: fresh, think })
 }
+
+// Only for the model that is chosen now, as the dialog opens with that one.
+const canAdjustBudget = (msg) =>
+    isLocal.value && (msg.stats?.model || msg.failedModel) === activeModel.value?.id
 
 // Cut off by the output limit, a closed page or an error. Only the last answer: text
 // added further up would change what the messages below it reply to.

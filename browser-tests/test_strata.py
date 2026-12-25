@@ -104,11 +104,15 @@ def test_file_is_cut_to_the_context_of_the_chosen_model(open_strata):
     def words_sent():
         return last_request()['messages'][0]['content'].count('word ')
 
-    # 1.3 tokens a word, and 70% of each context.
+    def words_that_fit(context):
+        # What is kept for the answer, for being wrong, and roughly for the system prompt.
+        # The chat gets a quarter of the rest. A word is 1.3 tokens.
+        return (context - 16384 - 8000 - 400) * 0.75 / 1.3
+
     status = chat.page.locator('#docStatus')
-    assert 'notes.txt (first 70%)' in status.inner_text()
+    assert 'notes.txt (first 68%)' in status.inner_text()
     chat.ask_and_wait('hello there')
-    assert words_sent() == pytest.approx(262144 * 0.7 / 1.3, rel=0.01)
+    assert words_sent() == pytest.approx(words_that_fit(262144), rel=0.01)
 
     # A title would make the server read the file again.
     chat.page.wait_for_timeout(300)
@@ -123,8 +127,8 @@ def test_file_is_cut_to_the_context_of_the_chosen_model(open_strata):
     assert '%' not in status.inner_text()
     chat.ask_and_wait('and now?')
     assert [load['model'] for load in received('STRATA-LOAD')[loads:]] == [SECOND]
-    assert words_sent() == pytest.approx(131072 * 0.7 / 1.3, rel=0.01)
-    assert 'notes.txt (first 35%)' in status.inner_text()
+    assert words_sent() == pytest.approx(words_that_fit(131072), rel=0.01)
+    assert 'notes.txt (first 30%)' in status.inner_text()
     assert chat.saved()[0]['title'] == 'notes.txt: hello there'
 
     chat.page.locator('.action-control-btn').click()

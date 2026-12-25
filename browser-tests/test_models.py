@@ -4,6 +4,58 @@ import time
 
 from support import last_chat, received, unload_models
 
+# --- Token budget ---
+
+
+def test_no_budget_is_suggested_for_an_unknown_context(open_chat):
+    unload_models()
+    chat = open_chat('cold:1')
+    chat.open_connections()
+    chat.page.get_by_label('Custom token budget').check()
+    context = chat.page.get_by_label('Context window')
+    output = chat.page.get_by_label('Max output')
+    assert (context.input_value(), output.input_value()) == ('', '')
+
+    chat.page.get_by_role('button', name='Save and select').click()
+    chat.page.wait_for_timeout(200)
+    assert chat.page.locator('#connectionsModal').count() == 1, 'saved without numbers'
+
+    chat.page.get_by_role('button', name='Load model').click()
+    chat.page.wait_for_function("document.querySelector('#connectionsModal [type=number]').value")
+    assert (context.input_value(), output.input_value()) == ('131072', '16384')
+    assert chat.page.get_by_role('button', name='Load model').count() == 0
+    chat.page.get_by_role('button', name='Save and select').click()
+    chat.ask_and_wait('hello there')
+    assert last_chat()['options']['num_predict'] == 16384
+
+
+def test_a_budget_can_be_entered_for_an_unknown_context(open_chat):
+    unload_models()
+    chat = open_chat('cold:1')
+    chat.open_connections()
+    chat.page.get_by_label('Custom token budget').check()
+    chat.page.get_by_label('Context window').fill('8192')
+    chat.page.get_by_label('Max output').fill('3000')
+    chat.page.get_by_role('button', name='Save and select').click()
+    chat.ask_and_wait('hello there')
+    assert last_chat()['options'] == {'num_predict': 3000}
+
+
+def test_a_limit_from_the_custom_budget_is_named(open_chat):
+    budget = {'contextWindow': 32768, 'defaultMax': 100, 'setContext': False}
+    chat = open_chat('ok:1', budget)
+    chat.ask_and_wait('hello there')
+    message = chat.page.get_by_text('custom token budget for this model')
+    assert 'stopped at 100 tokens' in ' '.join(message.inner_text().split())
+
+    chat.page.get_by_role('button', name='Adjust token budget').click()
+    chat.page.get_by_label('Custom token budget').uncheck()
+    chat.page.get_by_role('button', name='Save and select').click()
+    chat.ask_and_wait('and again')
+    assert 'num_predict' not in last_chat()['options']
+    assert message.count() == 1, 'the new answer has no limit'
+
+
 # --- Model menu ---
 
 
