@@ -499,6 +499,80 @@ def test_table_titles_stand_out_and_line_up_with_their_columns(open_chat):
         assert [side.replace('-webkit-', '') for side in found][1:] == ['right', 'center']
 
 
+def test_a_table_can_be_copied(open_chat):
+    chat = open_chat()
+    chat.context.grant_permissions(['clipboard-read', 'clipboard-write'])
+    table = '| Path | `Count` |\n|---|---:|\n| **a**<br>b | 1,400 |\n| [c](https://x.y) | <i> |'
+    fake_openai(chat, openai_answer(f'{table}\n\nText\n\n{TABLES}'))
+    chat.ask_and_wait('compare them')
+    copy = chat.page.get_by_role('button', name='Copy table')
+    assert copy.count() == 3
+    copy.first.click()
+    chat.page.locator('.toast', has_text='Table copied').wait_for()
+
+    text, html = chat.page.evaluate("""
+        async () => {
+            const [item] = await navigator.clipboard.read()
+            const read = async (type) => (await item.getType(type)).text()
+            return [await read('text/plain'), await read('text/html')]
+        }
+    """)
+    assert text.splitlines() == [
+        '| Path | Count |',
+        '| ---- | ----: |',
+        '| a b  | 1,400 |',
+        '| c    |   <i> |',
+    ]
+    assert '<table' in html and '<strong>a</strong>' in html and 'button' not in html
+
+    # Stays under the edge of a wide table, also when that is scrolled.
+    chat.page.set_viewport_size({'width': 375, 'height': 750})
+    wide = chat.page.locator('.table-scroll').last
+    wide.evaluate('(box) => { box.scrollLeft = 200 }')
+    box, button = wide.bounding_box(), copy.last.bounding_box()
+    assert button['y'] >= box['y'] + box['height'] - 1
+    assert abs(button['x'] + button['width'] - box['x'] - box['width']) < 1
+
+
+def test_a_table_is_copied_with_tabs_where_only_text_can_be_copied(open_chat):
+    chat = open_chat()
+    chat.context.grant_permissions(['clipboard-read', 'clipboard-write'])
+    fake_openai(chat, openai_answer(TABLES))
+    chat.ask_and_wait('compare them')
+    chat.page.evaluate('() => { delete window.ClipboardItem }')
+    chat.page.get_by_role('button', name='Copy table').first.click()
+    chat.page.locator('.toast', has_text='Table copied').wait_for()
+    text = chat.page.evaluate('() => navigator.clipboard.readText()')
+    assert text.splitlines() == ['Item\tQty\tPrice', 'Bolt\t12\t1.50', 'Washer\t1400\t0.05']
+
+
+def test_a_table_gets_its_button_when_it_is_complete(open_chat):
+    chat = open_chat()
+    answer_slowly(chat, lines=40, pause=50)
+    chat.page.evaluate("""
+        () => {
+            const send = window.fetch
+            window.fetch = async (url, options) => {
+                const response = await send(url, options)
+                if (!String(url).endsWith('/api/chat')) return response
+                const line = 'Line 1\\\\n'
+                const table = '| A |\\\\n|---|\\\\n| 1 |\\\\n\\\\n'
+                const parts = response.body
+                    .pipeThrough(new TextDecoderStream())
+                    .pipeThrough(new TransformStream({
+                        transform: (text, out) => out.enqueue(text.replace(line, table + line)),
+                    }))
+                    .pipeThrough(new TextEncoderStream())
+                return new Response(parts)
+            }
+        }
+    """)
+    chat.ask('hello there')
+    chat.page.locator('.bot-message.streaming .table-block .copy-btn').wait_for()
+    chat.wait()
+    assert chat.page.get_by_role('button', name='Copy table').count() == 1
+
+
 def test_only_a_wide_table_scrolls_on_a_phone(open_chat):
     chat = open_chat()
     fake_openai(chat, openai_answer(TABLES))

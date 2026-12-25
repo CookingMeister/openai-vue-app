@@ -172,7 +172,7 @@ test('a table gets a box to scroll in and keeps its alignment', async () => {
     const { finalizeMarkdown } = await vite.ssrLoadModule('/src/utils/markdown.js')
     const html = finalizeMarkdown('Before\n\n| a | `n` |\n|---|---:|\n| <b> | 1 |\n\nAfter')
 
-    assert.match(html, /<div class="table-scroll"><table>[^]*<\/table>\s*<\/div>\s*<p>After/)
+    assert.match(html, /<div class="table-block"><div class="table-scroll"><table>[^]*<\/table>\s*<\/div><\/div>\s*<p>After/)
     assert.match(html, /<th align="right"><code>n<\/code><\/th>/)
     assert.match(html, /<td>&lt;b&gt;<\/td>/)
 })

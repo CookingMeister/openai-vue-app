@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
-import { messageCopyText, writeClipboard } from '../src/utils/clipboard.js'
+import { alignedTable, messageCopyText, writeClipboard } from '../src/utils/clipboard.js'
 
 test('copy uses the displayed error without adding it to chat content', async t => {
     const msg = { content: '', errorText: 'Error: No answer', html: '<span>Error: No answer</span>' }
@@ -19,6 +19,16 @@ test('copy uses the displayed error without adding it to chat content', async t 
     assert.deepEqual(writes, ['Error: No answer', '**Answer**'])
     assert.equal(msg.content, '')
     assert.equal(messageCopyText({ content: 'Partial', errorText: 'Error: cut' }), 'Partial\n\nError: cut')
+})
+
+test('the columns of a table copied as text line up', () => {
+    const rows = [['Name', 'Price', 'OK'], ['Bolt', '1.50', '✅'], ['a|b', '1,400.00', 'no']]
+    assert.equal(alignedTable(rows, [null, 'right', 'center']), [
+        '| Name |    Price | OK  |',
+        '| ---- | -------: | :-: |',
+        '| Bolt |     1.50 | ✅  |',
+        '| a\\|b | 1,400.00 | no  |',
+    ].join('\n'))
 })
 
 test('fallback selects the exact text, restores focus and reports clipboard denial', async t => {
