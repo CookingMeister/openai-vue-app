@@ -350,16 +350,21 @@
                                             The model still wanted to search after its last search, so the answer may
                                             be incomplete. Ask it to continue.
                                         </div>
-                                        <div v-if="msg.stats?.truncated || msg.retryWithoutThinking"
+                                        <div v-if="!msg.streaming && (msg.stats?.truncated || msg.retryWithoutThinking || canContinue(msg))"
                                             class="small mt-2" role="status">
-                                            <span v-if="msg.stats?.truncated" class="text-warning">
+                                            <div v-if="msg.stats?.truncated" class="text-warning mb-2">
                                                 The answer stopped at a length limit and may be incomplete.
                                                 <span v-if="msg.stats.outputLimit">
                                                     Max output: {{ msg.stats.outputLimit.toLocaleString() }} tokens.
                                                 </span>
-                                            </span>
+                                            </div>
+                                            <button v-if="canContinue(msg)" type="button"
+                                                class="btn btn-sm btn-outline-secondary me-2" :disabled="busy"
+                                                @click="onContinueAnswer(msg)">
+                                                Continue
+                                            </button>
                                             <button v-if="isLocal && (msg.stats?.model || msg.failedModel) === activeModel?.id"
-                                                type="button" class="btn btn-sm btn-outline-secondary ms-1"
+                                                type="button" class="btn btn-sm btn-outline-secondary"
                                                 :disabled="busy || discovering" @click="showConnections = true">
                                                 Adjust token budget
                                             </button>
@@ -429,8 +434,8 @@
                                             </button>
                                             <button v-if="isLocal && msg.retryWithoutThinking" type="button"
                                                 class="btn btn-sm btn-outline-secondary" :disabled="busy"
-                                                @click="onRetryMessage(msg, { think: false })">
-                                                Retry without thinking
+                                                @click="canContinue(msg) ? onContinueAnswer(msg, { think: false }) : onRetryMessage(msg, { think: false })">
+                                                {{ canContinue(msg) ? 'Continue without thinking' : 'Retry without thinking' }}
                                             </button>
                                             <SurfacePopover v-if="openStatsFor === msg.id && msg.stats"
                                                 :class="['stats-popover', statsPlacement.below ? 'below' : '']"
@@ -904,7 +909,7 @@ import { finalizeMarkdown, escapeHtml } from '@/utils/markdown.js'
 import { highlightElement } from '@/utils/prism.js'
 import { renderStreamingMarkdown, resetStreamingRender } from '@/utils/streamingMarkdown.js'
 import { messageCopyText, writeClipboard } from '@/utils/clipboard.js'
-import { createImageStats, statsRows } from '@/utils/responseStats.js'
+import { combineStats, createImageStats, statsRows } from '@/utils/responseStats.js'
 import { base64ToBlob, toFileName, clickDownloadLink, IMAGE_FORMAT, IMAGE_MIME } from '@/utils/image.js'
 import { conversationToMarkdown } from '@/utils/exportMarkdown.js'
 import {
@@ -914,6 +919,7 @@ import {
     withImageData,
 } from '@/utils/attachedImages.js'
 import { nextNodeId } from '@/utils/messageTree.js'
+import { continuePrompt, joinAnswer } from '@/utils/continueAnswer.js'
 
 import { thinkingLabel, useModels } from '@/composables/useModels.js'
 import { useChatStream } from '@/composables/useChatStream.js'
@@ -2107,7 +2113,12 @@ const SAVE_INTERVAL_MS = 3000
 // how the history ahead of the turn was assembled.
 //
 // `think` overrides the model's thinking setting for this turn only.
-async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefined }) {
+//
+// With `continues`, what the bubble holds of a cut-off answer, the turn adds to it.
+async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefined, continues = null }) {
+    const withOld = (text, isDone) => (continues ? joinAnswer(continues.content, text, { isDone }) : text)
+    const withOldStats = (stats) => (continues ? combineStats(continues.stats, stats) : stats)
+
     isSending.value = true
     persistCurrentConversation({ underway: true })
     let lastSave = Date.now()
@@ -2134,7 +2145,9 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
     // Built excluding the placeholder, so an empty assistant turn is never sent.
     const selectHistory = () =>
         selectHistoryForRequest(
-            buildApiHistory(botMsg.id),
+            continues
+                ? [...buildApiHistory(), { role: 'user', content: continuePrompt(continues.content) }]
+                : buildApiHistory(botMsg.id),
             budgetOptions(),
             getEstimatorRatio(),
         )
@@ -2166,7 +2179,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
     // query. That is why the model is also given search_documents: it can
     // re-run the search with better phrasing when this comes back thin.
     let ragContext = ''
-    const turnCitations = []
+    const turnCitations = [...(continues?.citations ?? [])]
 
     // Only a local model's context is small enough for search results to crowd
     // out the rest. Half is kept back for searches the model runs itself.
@@ -2204,6 +2217,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         status.value = 'Searching documents...'
         const retrieved = await safeRetrieve(prompt, {
             budgetTokens: Math.min(ragSettings.budgetTokens, retrievalRoom / 2),
+            known: turnCitations,
             signal,
         })
 
@@ -2214,7 +2228,9 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         }
 
         ragContext = retrieved.context
-        turnCitations.push(...retrieved.citations)
+        turnCitations.push(
+            ...retrieved.citations.filter((c) => !turnCitations.some((known) => known.idx === c.idx)),
+        )
         retrievalRoom -= retrieved.tokens || 0
     } else {
         // No retrieval this turn, so nothing stale should be left behind for
@@ -2322,7 +2338,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
                 // Only the raw text is set; the directive renders it
                 // incrementally. Assigning html here would re-parse the whole
                 // answer on every delta.
-                botMsg.content = text
+                botMsg.content = withOld(text, false)
                 // OpenAI does not report its stages, as a local server does.
                 status.value = PROVIDER_STAGES.streaming(serverName)
                 keepUp()
@@ -2335,12 +2351,12 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         })
 
         // A stop leaves whatever streamed on screen rather than discarding it.
-        botMsg.content = result.text
+        botMsg.content = withOld(result.text, true)
         // One exact parse of the finished text, with the nested-fence repair
         // that streaming has to skip (a half-arrived block has no closing
         // fence yet). This corrects anything the incremental pass approximated.
-        botMsg.html = result.text
-            ? finalizeMarkdown(result.text)
+        botMsg.html = botMsg.content
+            ? finalizeMarkdown(botMsg.content)
             : '<em style="color: var(--text-muted)">No response.</em>'
         botMsg.streaming = false
 
@@ -2348,9 +2364,10 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         if (result.webSearches) webSearch = 'used'
         // An answer that was stopped might still have got to it.
         botMsg.webSearch = result.aborted && webSearch === 'unused' ? null : webSearch
-        botMsg.stats = result.stats.rounds ? result.stats : null
+        if (continues?.webSearch && webSearch !== 'used') botMsg.webSearch = continues.webSearch
+        botMsg.stats = withOldStats(result.stats.rounds ? result.stats : null)
         botMsg.timestamp = Date.now()
-        botMsg.citations = turnCitations.length ? usedSources(turnCitations, result.text) : null
+        botMsg.citations = turnCitations.length ? usedSources(turnCitations, botMsg.content) : null
 
         // Injected documents and web results are billed as input but are not part
         // of selected.tokens, and what an image costs is only a guess. Don't attribute their cost to ordinary messages
@@ -2391,7 +2408,7 @@ async function runTurn({ prompt, botMsg, think = activeThinking.value ?? undefin
         botMsg.failedModel = modelId
         botMsg.webSearch = webSearch === 'unused' ? null : webSearch
         // Thinking that used up the whole limit still took time and tokens.
-        botMsg.stats = e.stats || null
+        botMsg.stats = withOldStats(e.stats || null)
         botMsg.streaming = false
 
         await persistCurrentConversation()
@@ -2564,6 +2581,38 @@ async function onRetryMessage(botMsg, { think } = {}) {
     await nextTick()
     scrollToBottom()
     await runTurn({ prompt: userMsg.content, botMsg: fresh, think })
+}
+
+// Cut off by the output limit, a closed page or an error. Only the last answer: text
+// added further up would change what the messages below it reply to.
+const canContinue = (msg) =>
+    !msg.streaming &&
+    !msg.isImage &&
+    !!msg.content?.trim() &&
+    !!(msg.stats?.truncated || msg.errorText) &&
+    getNode(msg.id)?.children.length === 0
+
+// With the same thinking as any other turn, unless the user asks for none.
+async function onContinueAnswer(botMsg, { think } = {}) {
+    if (!canStartTurn()) return
+
+    const userMsg = findPrecedingUserMessage(botMsg)
+    if (!userMsg) return
+
+    const { content, stats, citations, webSearch } = botMsg
+    botMsg.errorText = null
+    botMsg.interrupted = false
+    botMsg.retryWithoutThinking = false
+    botMsg.streaming = true
+
+    await nextTick()
+    scrollToBottom()
+    await runTurn({
+        prompt: userMsg.content,
+        botMsg,
+        think,
+        continues: { content, stats, citations, webSearch },
+    })
 }
 
 // Deletes an exchange: the assistant turn and the user turn it answered, so

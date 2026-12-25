@@ -51,6 +51,7 @@ The front end is a Vue 3 single-page app. Behind it sits a small Express server 
 - Up to six images with a question. Paste them, drop them on the app or pick them from the **+** menu. The model has to be able to see images, see [Images in questions](#images-in-questions).
 - A meter showing how much of the model's context your next question will use. Click it for a breakdown.
 - Stats for each answer: tokens, time to the first text, total time and tokens per second. Ollama and Strata also report how long they spent reading the prompt, and Ollama how long it took to load the model.
+- Continue an answer that was cut off, by the output limit or because the connection dropped or the page was closed. The rest is added to the same answer, with the same reasoning or thinking setting.
 - Copy, regenerate or delete any answer, and edit a question to ask it again.
 
 ### Personas
@@ -92,7 +93,7 @@ These features need an OpenAI key. They use the model `gpt-image-2.6-sunburst`.
 
 - Chats are saved in your browser and get a title automatically. The sidebar groups them by when you last used them.
 - Search them from the sidebar or with Ctrl+K (Cmd+K on a Mac). It looks through titles and messages, and opens the chat at the message it found. All the words you type have to be in the title or in the same message.
-- A question is saved the moment you send it, and the answer every few seconds while it arrives. If you close the page halfway through, you keep what was saved and can regenerate the answer.
+- A question is saved the moment you send it, and the answer every few seconds while it arrives. If you close the page halfway through, you keep what was saved and can continue from there.
 - You can have the same chat open in several tabs. Each one picks up what the others add.
 - Export a chat as a Markdown file. It contains the branch on screen with its sources, and the names of any pictures.
 - Back up everything to a file, and restore it here or in another browser, see [Backup and restore](#backup-and-restore).
@@ -394,13 +395,12 @@ If you clear your browser's data for this site, your chats are gone unless you h
 Nothing here is built yet. It's roughly in order of priority.
 
 1. **Basalt** as another provider.
-2. **Continue an answer** that stopped at the output limit.
-3. **Folders** for chats.
-4. **Show what was sent**: the exact instructions, history and settings behind an answer.
-5. **Compare two models** on the same question. On one local server they may have to take turns.
-6. **A copy button for tables**, like the one on code blocks.
-7. **Mermaid diagrams**.
-8. **LaTeX formulas**. The app currently tells models not to use them.
+2. **Folders** for chats.
+3. **Show what was sent**: the exact instructions, history and settings behind an answer.
+4. **Compare two models** on the same question. On one local server they may have to take turns.
+5. **A copy button for tables**, like the one on code blocks.
+6. **Mermaid diagrams**.
+7. **LaTeX formulas**. The app currently tells models not to use them.
 
 ## License
 

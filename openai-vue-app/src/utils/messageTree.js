@@ -114,6 +114,9 @@ export const linearToTree = (messages = []) => {
 export const conversationTree = (conv) =>
     conv?.tree?.nodes ? conv.tree : linearToTree(conv?.messages || [])
 
+const isLonger = ({ content: long }, { content: short }) =>
+    typeof long === 'string' && !!short && long.length > short.length && long.startsWith(short)
+
 // Two tabs can have the same conversation open. Adds to the tree one of them is about
 // to save what the other has stored meanwhile, so that neither overwrites the other:
 // both exchanges then hang off the message they follow, as versions beside each other.
@@ -132,8 +135,11 @@ export const mergeTrees = (own, stored, heldIds) => {
         const known = byId.get(String(node.id))
 
         if (known) {
-            // Read here while the other tab was still answering, and finished since.
-            if (known.interrupted && !node.interrupted) {
+            // Read here while the other tab was still answering, and finished since. Or
+            // continued there, which makes it longer.
+            const isFinished =
+                known.interrupted && !node.interrupted && !isLonger(known, node)
+            if (isFinished || isLonger(node, known)) {
                 const { parentId, children, activeChild } = known
                 delete known.interrupted
                 delete known.errorText
