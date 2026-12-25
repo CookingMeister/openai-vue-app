@@ -53,6 +53,37 @@ export const createImageStats = ({ model, size, quality, usage }, startTime) => 
     completedAt: Date.now(),
 })
 
+const add = (a, b) => (a == null && b == null ? undefined : (a ?? 0) + (b ?? 0))
+
+// The figures of an answer and of its continuation, as if written in one go. The time in
+// between does not count.
+export const combineStats = (first, next) => {
+    if (!first || !next) return next || first || null
+
+    const elapsed = (s) => (s.startTime && s.completedAt ? s.completedAt - s.startTime : 0)
+    const sums = ['inputTokens', 'outputTokens', 'cachedTokens', 'reasoningTokens', 'rounds', 'genMs']
+    const timing =
+        first.timing && next.timing
+            ? Object.fromEntries(
+                  Object.keys(next.timing).map((key) => [
+                      key,
+                      // Missing on one side, the total is not known.
+                      key !== 'loadMs' && (first.timing[key] == null || next.timing[key] == null)
+                          ? null
+                          : add(first.timing[key], next.timing[key]) ?? null,
+                  ]),
+              )
+            : null
+
+    return {
+        ...next,
+        ...Object.fromEntries(sums.map((key) => [key, add(first[key], next[key])])),
+        timing,
+        firstTextMs: first.firstTextMs || next.firstTextMs,
+        startTime: next.completedAt - elapsed(first) - elapsed(next),
+    }
+}
+
 const capitalize = (text) => text[0].toUpperCase() + text.slice(1)
 
 const imageRows = ({ size, quality }) => [
